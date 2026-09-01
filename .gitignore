@@ -1,0 +1,18 @@
+# Segredos — NUNCA versionar
+.env
+*.key
+*.pem
+
+# Dados coletados e estado de execução
+data/logs/
+data/backups/
+data/backup_git/
+data/liveness.json
+data/*.log
+data/*.err
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/

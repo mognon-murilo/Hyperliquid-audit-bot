@@ -1,0 +1,11 @@
+# Scripts e código executados em Linux DEVEM usar quebra de linha LF.
+# Sem isto, o Windows grava CRLF e o shell falha com:
+#   bad interpreter: /bin/bash^M
+*.sh      text eol=lf
+*.py      text eol=lf
+*.service text eol=lf
+*.timer   text eol=lf
+
+# Demais arquivos de texto: normaliza no repositório
+*.md      text
+*.txt     text

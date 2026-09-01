@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Uso:
+#   sudo bash deploy/setup_vm.sh primaria
+#   sudo bash deploy/setup_vm.sh reserva http://10.0.0.5:8787/liveness
+set -euo pipefail
+
+PAPEL="${1:-primaria}"
+PRIMARY_URL_ARG="${2:-}"
+APP_USER="${SUDO_USER:-$(whoami)}"
+# Home real do usuário (root usa /root, não /home/root)
+APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6)"
+APP_DIR="${APP_HOME}/hyperliquid-audit-bot"
+export DEBIAN_FRONTEND=noninteractive
+
+echo "==> Provisionando papel: ${PAPEL}  (usuario: ${APP_USER})"
+
+# --- 1. systemd disponível? (no WSL2 exige habilitação explícita) ----------
+if ! pidof systemd >/dev/null 2>&1; then
+    echo "!! systemd nao esta ativo."
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+        echo "   Detectado WSL2 — habilitando systemd em /etc/wsl.conf"
+        printf '[boot]\nsystemd=true\n' > /etc/wsl.conf
+        echo "   >>> Rode no PowerShell:  wsl --shutdown"
+        echo "   >>> Depois reabra a distro e execute este script novamente."
+        exit 1
+    fi
+    echo "   Ambiente sem systemd — abortando."
+    exit 1
+fi
+
+# --- 2. Dependências de sistema ------------------------------------------
+echo "==> Instalando pacotes base"
+apt-get update -qq
+apt-get install -y -qq python3-venv python3-pip git curl >/dev/null
+
+# --- 3. Ambiente virtual e bibliotecas -----------------------------------
+if [ ! -d "${APP_DIR}" ]; then
+    echo "!! ${APP_DIR} nao existe. Copie o projeto para la antes de rodar."
+    exit 1
+fi
+cd "${APP_DIR}"
+echo "==> Criando ambiente virtual"
+sudo -u "${APP_USER}" python3 -m venv .venv
+sudo -u "${APP_USER}" .venv/bin/pip install -q --upgrade pip
+sudo -u "${APP_USER}" .venv/bin/pip install -q -r requirements.txt
+echo "    $(.venv/bin/python --version) com $(.venv/bin/pip list 2>/dev/null | wc -l) pacotes"
+
+# --- 4. Credenciais -------------------------------------------------------
+if [ ! -f "${APP_DIR}/.env" ]; then
+    echo "!! ATENCAO: .env ausente. Crie-o com HL_PRIVATE_KEY e HL_ACCOUNT_ADDRESS."
+    sudo -u "${APP_USER}" cp .env.example .env
+fi
+chmod 600 "${APP_DIR}/.env"
+chown "${APP_USER}:${APP_USER}" "${APP_DIR}/.env"
+
+# --- 5. Serviços systemd --------------------------------------------------
+echo "==> Instalando unidades systemd"
+gerar_unidade() {
+    local nome="$1" desc="$2" exec="$3" extra_env="$4" usuario="$5"
+    cat > "/etc/systemd/system/${nome}.service" <<EOF
+[Unit]
+Description=${desc}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${usuario}
+WorkingDirectory=${APP_DIR}
+Environment=PYTHONUNBUFFERED=1
+${extra_env}
+ExecStart=${APP_DIR}/.venv/bin/python ${exec}
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+if [ "${PAPEL}" = "primaria" ]; then
+    gerar_unidade "hyperliquid-bot" "Coletor Hyperliquid (primaria)" "main.py run" \
+        "Environment=INSTANCE_ID=vm-primaria" "${APP_USER}"
+    gerar_unidade "hyperliquid-watchdog" "Watchdog do Coletor (camada 2)" "watchdog_service.py" \
+        "Environment=SERVICE_NAME=hyperliquid-bot
+Environment=LIVENESS_FILE=${APP_DIR}/data/liveness.json" "root"
+    SERVICOS="hyperliquid-bot hyperliquid-watchdog"
+else
+    if [ -z "${PRIMARY_URL_ARG}" ]; then
+        echo "!! Papel 'reserva' exige a URL da primaria como 2o argumento."
+        exit 1
+    fi
+    gerar_unidade "hyperliquid-standby" "Reserva do Coletor (camada 4)" "standby.py" \
+        "Environment=INSTANCE_ID=vm-reserva
+Environment=PRIMARY_URL=${PRIMARY_URL_ARG}" "${APP_USER}"
+    SERVICOS="hyperliquid-standby"
+fi
+
+# --- 6. Backup verificado (ambos os papéis) -------------------------------
+# Instalado em toda instância: a reserva também coleta quando promovida,
+# e esses dados precisam da mesma proteção.
+echo "==> Instalando backup diario"
+cat > /etc/systemd/system/hyperliquid-backup.service <<EOF
+[Unit]
+Description=Backup verificado dos dados coletados
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=${APP_USER}
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=-${APP_DIR}/.env
+# Destinos externos — descomente ao menos UM antes da coleta oficial.
+# Sem eles o backup nao sai da instancia e nao protege contra perde-la.
+# Environment=BACKUP_PEER=usuario@IP_PRIVADO_DA_OUTRA_VM:/home/usuario/backups
+# Environment=BACKUP_GIT_REMOTE=git@github.com:usuario/repositorio-privado.git
+# Environment=BACKUP_HEALTHCHECK_URL=https://hc-ping.com/uuid-do-backup
+ExecStart=/bin/bash ${APP_DIR}/deploy/backup.sh
+StandardOutput=journal
+StandardError=journal
+EOF
+
+cat > /etc/systemd/system/hyperliquid-backup.timer <<'EOF'
+[Unit]
+Description=Dispara o backup diario dos dados coletados
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+for s in ${SERVICOS}; do systemctl enable "$s" >/dev/null 2>&1; done
+systemctl enable hyperliquid-backup.timer >/dev/null 2>&1
+
+if ! grep -q '^Environment=BACKUP_' /etc/systemd/system/hyperliquid-backup.service; then
+    echo
+    echo "    !! ATENCAO: nenhum destino externo de backup configurado."
+    echo "       Edite /etc/systemd/system/hyperliquid-backup.service e"
+    echo "       descomente BACKUP_PEER ou BACKUP_GIT_REMOTE antes da coleta."
+fi
+
+echo
+echo "==> Provisionamento concluido. Servicos: ${SERVICOS} + hyperliquid-backup.timer"
+echo "    Iniciar:  sudo systemctl start ${SERVICOS}"
+echo "    Status :  systemctl status hyperliquid-bot"
+echo "    Logs   :  journalctl -u hyperliquid-bot -f"

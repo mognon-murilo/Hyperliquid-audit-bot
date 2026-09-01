@@ -1,0 +1,315 @@
+"""RTT de ordem assinada + execuções próprias (userFills) — TestNet apenas.
+
+Cumpre a definição literal da Eq. 1 (§4.3): tempo entre a assinatura/envio
+da ORDEM e a confirmação de sucesso da rede. Usa ordem limitada post-only
+(ALO) ~20% abaixo do mercado — nunca executa, não move preço — seguida de
+cancelamento imediato.
+
+Habilitado somente se HL_PRIVATE_KEY estiver definida (carteira de TestNet,
+sem fundos reais). Sem chave, os demais módulos rodam normalmente.
+"""
+import asyncio
+import time
+
+import ujson
+import websockets
+
+from . import config
+from .storage import MetricLogger
+
+
+def master_address() -> str:
+    """Conta principal (detentora do saldo). Cai na própria chave se não houver agent."""
+    from eth_account import Account
+    if config.HL_ACCOUNT_ADDRESS:
+        return config.HL_ACCOUNT_ADDRESS.lower()   # a API espera minusculas
+    return Account.from_key(config.HL_PRIVATE_KEY).address.lower()
+
+
+def _make_clients():
+    """Cliente no modelo agent: a chave assina, o account_address é o dono do saldo."""
+    from eth_account import Account
+    from hyperliquid.exchange import Exchange
+    from hyperliquid.info import Info
+
+    wallet = Account.from_key(config.HL_PRIVATE_KEY)
+    info = Info(config.TESTNET_API_URL, skip_ws=True)
+    exchange = Exchange(wallet, config.TESTNET_API_URL,
+                        account_address=master_address())
+    return wallet, info, exchange
+
+
+def parse_order_result(res) -> tuple[int | None, str]:
+    """Extrai (oid em repouso, mensagem de erro) tolerando respostas malformadas.
+
+    A rede pode devolver 'response' como dict OU como string de erro; sem esta
+    normalizacao um erro pontual derrubaria o laco de coleta.
+    """
+    if not isinstance(res, dict):
+        return None, str(res)
+    resp = res.get("response")
+    if not isinstance(resp, dict):
+        return None, str(resp or res)
+    statuses = resp.get("data", {}).get("statuses", [])
+    if not statuses:
+        return None, str(res)
+    st = statuses[0]
+    if not isinstance(st, dict):
+        return None, str(st)
+    oid = st.get("resting", {}).get("oid")
+    return oid, str(st.get("error", "") or ("" if oid else st))
+
+
+def round_px(px: float) -> float:
+    """Preço válido na Hyperliquid: máx. 5 algarismos significativos."""
+    from decimal import Decimal
+    return float(f"{Decimal(px):.5g}")
+
+
+def dump_state() -> None:
+    """Despeja o estado bruto da conta — diagnostico de saldo/conta unificada."""
+    import json
+    from hyperliquid.info import Info
+
+    if not config.HL_PRIVATE_KEY and not config.HL_ACCOUNT_ADDRESS:
+        print("[X] Defina HL_ACCOUNT_ADDRESS (ou HL_PRIVATE_KEY) antes.")
+        return
+
+    master = master_address()
+    info = Info(config.TESTNET_API_URL, skip_ws=True)
+    print(f"=== Conta consultada: {master} ===\n")
+
+    for label, fn in (("user_state (perps)", lambda: info.user_state(master)),
+                      ("spot_user_state", lambda: info.spot_user_state(master)),
+                      ("abstraction_state", lambda: info.query_user_abstraction_state(master))):
+        print(f"--- {label} ---")
+        try:
+            print(json.dumps(fn(), indent=2)[:2000])
+        except Exception as e:
+            print(f"erro: {e}")
+        print()
+
+
+def verify_setup() -> None:
+    """Diagnóstico da configuração: chave, agent, saldo e permissão de ordem."""
+    from eth_account import Account
+
+    if not config.HL_PRIVATE_KEY:
+        print("[X] HL_PRIVATE_KEY nao definida. Configure antes de rodar.")
+        return
+
+    n = len(config.HL_PRIVATE_KEY.removeprefix("0x"))
+    if n != 64:
+        print(f"[X] HL_PRIVATE_KEY tem {n} caracteres hex; a chave privada precisa de 64.")
+        if n == 40:
+            print("    Voce informou um ENDERECO. Use a chave privada da API wallet.")
+        return
+    if config.HL_ACCOUNT_ADDRESS:
+        m = len(config.HL_ACCOUNT_ADDRESS.removeprefix("0x"))
+        if m != 40:
+            print(f"[X] HL_ACCOUNT_ADDRESS tem {m} caracteres hex; um endereco precisa de 40.")
+            return
+
+    agent = Account.from_key(config.HL_PRIVATE_KEY).address
+    master = master_address()
+    print(f"[i] Chave assina como : {agent}")
+    print(f"[i] Conta principal   : {master}")
+    if agent.lower() == master.lower():
+        print("    (modo conta unica — sem agent)")
+    else:
+        print("    (modo agent — a chave nao pode sacar fundos)")
+
+    wallet, info, exchange = _make_clients()
+
+    state = info.user_state(master)
+    perp = float(state.get("marginSummary", {}).get("accountValue", 0))
+
+    spot_usdc = 0.0
+    try:
+        for b in info.spot_user_state(master).get("balances", []):
+            if b.get("coin") == "USDC":
+                spot_usdc = float(b.get("total", 0))
+    except Exception as e:
+        print(f"[!] Nao foi possivel ler o saldo spot: {e}")
+
+    colateral = perp + spot_usdc
+    print(f"[i] Colateral disponivel: {colateral:.2f} USDC "
+          f"(perp {perp:.2f} + spot {spot_usdc:.2f})")
+    if colateral <= 0:
+        print("[X] Sem saldo de teste. Resgate o faucet em /drip para ESTE endereco.")
+        return
+
+    mids = info.all_mids()
+    px = round_px(float(mids[config.COIN]) * 0.80)
+    print(f"[i] Enviando ordem-teste ALO {config.COIN} 0.01 @ {px} (20% abaixo, nao executa)...")
+    res = exchange.order(config.COIN, True, 0.01, px, {"limit": {"tif": "Alo"}})
+    print(f"[i] Resposta: {res}")
+
+    oid, erro = parse_order_result(res)
+    if oid:
+        exchange.cancel(config.COIN, oid)
+        print(f"[OK] Ordem {oid} aceita e cancelada. Configuracao VALIDA.")
+        return
+
+    print("[X] Ordem nao ficou em repouso.")
+    if "margin" in erro.lower() or "insufficient" in erro.lower():
+        print("    Causa: margem insuficiente. Mova USDC para a conta de perpetuos")
+        print("    na interface da TestNet antes de rodar o bot.")
+    elif "agent" in erro.lower() or "signature" in erro.lower():
+        print("    Causa: agent nao autorizado nesta rede. Refaca a autorizacao na TestNet.")
+    else:
+        print(f"    Detalhe da rede: {erro}")
+
+
+async def order_rtt_loop(logger: MetricLogger):
+    """Ordem limitada ALO longe do mercado -> RTT -> cancelamento."""
+    if not config.HL_PRIVATE_KEY:
+        return
+    wallet, info, exchange = _make_clients()
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            mids = await loop.run_in_executor(None, info.all_mids)
+            px = round_px(float(mids[config.COIN]) * 0.80)  # 20% abaixo: nunca executa
+            sz = 0.01
+
+            t_envio = time.perf_counter()
+            result = await loop.run_in_executor(
+                None, lambda: exchange.order(
+                    config.COIN, True, sz, px,
+                    {"limit": {"tif": "Alo"}}))
+            t_conf = time.perf_counter()
+            rtt = (t_conf - t_envio) * 1000.0
+
+            oid, erro = parse_order_result(result)
+            logger.log(source="hyperliquid_testnet", mode="signed_order",
+                       rtt_ms=round(rtt, 3),
+                       http_status=result.get("status", "err") if isinstance(result, dict) else "err",
+                       error=erro)
+            if oid:
+                await loop.run_in_executor(
+                    None, lambda: exchange.cancel(config.COIN, oid))
+        except Exception as e:
+            logger.log(source="hyperliquid_testnet", mode="signed_order",
+                       rtt_ms="", http_status="", error=str(e))
+        await asyncio.sleep(config.ORDER_INTERVAL)
+
+
+async def controlled_fill_loop(logger: MetricLogger, get_public_ref):
+    """Execução controlada: ordem IOC que cruza o spread, gerando fill auditável.
+
+    Sem isso o canal privado (userFills) fica vazio, pois as ordens de RTT são
+    post-only e nunca executam. Aqui registramos o preço público EXATAMENTE no
+    instante do envio — é essa a referência correta para o slippage, e não o
+    preço no instante do fill (que já mudou).
+
+    Alterna compra/venda para não acumular posição direcional.
+    """
+    if not config.HL_PRIVATE_KEY or not config.CONTROLLED_FILL_ENABLED:
+        return
+    wallet, info, exchange = _make_clients()
+    loop = asyncio.get_running_loop()
+    comprar = True
+
+    await asyncio.sleep(60)          # deixa o livro público popular primeiro
+    while True:
+        try:
+            bid, ask = get_public_ref()
+            if not bid or not ask:
+                await asyncio.sleep(30)
+                continue
+
+            # Referência pública no instante do ENVIO (não do fill)
+            ref = ask if comprar else bid
+            mid = (bid + ask) / 2
+            sz = round(config.CONTROLLED_FILL_NOTIONAL / mid, 4)
+            # IOC agressiva: 0,5% além do topo garante cruzamento do spread
+            px = round_px(ref * (1.005 if comprar else 0.995))
+
+            t0 = time.perf_counter()
+            res = await loop.run_in_executor(
+                None, lambda: exchange.order(
+                    config.COIN, comprar, sz, px, {"limit": {"tif": "Ioc"}}))
+            rtt = (time.perf_counter() - t0) * 1000.0
+
+            exec_px = _filled_px(res)
+            if exec_px:
+                slip = (exec_px - ref) / ref * 100.0
+                logger.log(coin=config.COIN, side="B" if comprar else "A",
+                           exec_px=exec_px, ref_px=ref,
+                           slippage_pct=round(slip, 6),
+                           channel="private_controlled")
+            else:
+                _, erro = parse_order_result(res)
+                logger.log(coin=config.COIN, side="B" if comprar else "A",
+                           exec_px="", ref_px=ref, slippage_pct="",
+                           channel="private_controlled", error=erro or "sem fill")
+            comprar = not comprar     # alterna lado, mantém posição neutra
+        except Exception as e:
+            logger.log(coin=config.COIN, side="", exec_px="", ref_px="",
+                       slippage_pct="", channel="private_controlled", error=str(e))
+        await asyncio.sleep(config.CONTROLLED_FILL_INTERVAL)
+
+
+def _filled_px(res) -> float | None:
+    """Extrai o preço médio de execução de uma resposta de ordem preenchida."""
+    if not isinstance(res, dict):
+        return None
+    resp = res.get("response")
+    if not isinstance(resp, dict):
+        return None
+    for st in resp.get("data", {}).get("statuses", []):
+        if isinstance(st, dict) and "filled" in st:
+            try:
+                return float(st["filled"]["avgPx"])
+            except (KeyError, TypeError, ValueError):
+                return None
+    return None
+
+
+async def user_fills_loop(logger: MetricLogger, get_public_ref):
+    """Canal PRIVADO userFills: execuções da própria carteira vs feed público.
+
+    get_public_ref() devolve (best_bid, best_ask) mantidos pelo L2Auditor,
+    fechando o cruzamento 'WebSocket Público vs Privado' da Tabela 2.
+    """
+    if not config.HL_PRIVATE_KEY:
+        return
+    address = master_address()   # fills são da conta principal, não do agent
+    while True:
+        try:
+            async with websockets.connect(config.TESTNET_WS_URL, ping_interval=20) as ws:
+                await ws.send(ujson.dumps({
+                    "method": "subscribe",
+                    "subscription": {"type": "userFills", "user": address}}))
+                async for raw in ws:
+                    msg = ujson.loads(raw)
+                    if msg.get("channel") != "userFills":
+                        continue
+                    dados = msg.get("data", {})
+
+                    # A assinatura devolve primeiro um SNAPSHOT de execuções
+                    # antigas. Compará-las com o livro atual produziria um
+                    # slippage fictício (o preço de mercado já mudou desde
+                    # então). Só medimos execuções em tempo real.
+                    if dados.get("isSnapshot"):
+                        logger.log(coin=config.COIN, side="", exec_px="", ref_px="",
+                                   slippage_pct="", channel="private_userFills",
+                                   error=f"snapshot historico ignorado "
+                                         f"({len(dados.get('fills', []))} fills)")
+                        continue
+
+                    for fill in dados.get("fills", []):
+                        px = float(fill["px"])
+                        side = fill.get("side", "")
+                        bid, ask = get_public_ref()
+                        ref = ask if side == "B" else bid
+                        slip = (px - ref) / ref * 100.0 if ref else ""
+                        logger.log(coin=fill.get("coin", config.COIN), side=side,
+                                   exec_px=px, ref_px=ref or "",
+                                   slippage_pct=round(slip, 6) if ref else "",
+                                   channel="private_userFills")
+        except Exception as e:
+            logger.log(coin=config.COIN, side="", exec_px="", ref_px="",
+                       slippage_pct="", channel="private_userFills", error=str(e))
+            await asyncio.sleep(5)
