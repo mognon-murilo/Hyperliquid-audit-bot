@@ -15,7 +15,9 @@ export DEBIAN_FRONTEND=noninteractive
 echo "==> Provisionando papel: ${PAPEL}  (usuario: ${APP_USER})"
 
 # --- 1. systemd disponível? (no WSL2 exige habilitação explícita) ----------
-if ! pidof systemd >/dev/null 2>&1; then
+# /run/systemd/system é a deteccao canonica — `pidof systemd` falha em imagens
+# enxutas (sem procps) e nao localiza o PID 1 em algumas distribuicoes.
+if [ ! -d /run/systemd/system ]; then
     echo "!! systemd nao esta ativo."
     if grep -qi microsoft /proc/version 2>/dev/null; then
         echo "   Detectado WSL2 — habilitando systemd em /etc/wsl.conf"
