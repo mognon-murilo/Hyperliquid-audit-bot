@@ -23,6 +23,25 @@ echo "==> Região:  ${REGIAO} / Zona: ${ZONA}"
 echo "==> Tipo:    ${TIPO} (${DISCO})"
 echo
 
+# ----------------------------------------------------------------- APIs
+# Em projeto novo o Compute Engine vem desabilitado; sem isto, tanto o
+# firewall quanto as instâncias falham com PERMISSION_DENIED/SERVICE_DISABLED.
+if gcloud services list --enabled --filter="config.name:compute.googleapis.com" \
+       --format="value(config.name)" 2>/dev/null | grep -q compute; then
+    echo "==> Compute Engine API ja habilitada"
+else
+    echo "==> Habilitando Compute Engine API (leva 1-2 min)"
+    gcloud services enable compute.googleapis.com --quiet
+    echo "    aguardando propagacao..."
+    for i in $(seq 1 20); do
+        if gcloud compute zones describe "${ZONA}" &>/dev/null; then
+            echo "    API disponivel"
+            break
+        fi
+        sleep 15
+    done
+fi
+
 # ------------------------------------------------------------------ firewall
 # A VPC default já permite tráfego interno, mas criamos regra explícita para
 # a porta do endpoint de liveness — documentada e independente da default.
