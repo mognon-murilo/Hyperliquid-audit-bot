@@ -50,6 +50,19 @@ async def pingar_proprio_switch(session):
 
 
 async def primaria_saudavel(session) -> tuple[bool, str]:
+    """Decide se a primária está VIVA — não se está coletando bem.
+
+    Distinção deliberada: um endpoint que responde prova que o processo existe
+    e executa seu laço de eventos. Ele pode estar temporariamente sem produzir
+    amostras (uma requisição lenta, um pico de latência), e tratar isso como
+    morte levaria a reserva a assumir enquanto a primária segue coletando —
+    split-brain, com dados de dois caminhos de rede e ordens assinadas em
+    conflito pela mesma chave.
+
+    A divisão de responsabilidades é: 'viva porém parada' é competência do
+    watchdog local, que reinicia o serviço na própria máquina; 'inalcançável ou
+    congelada' é competência da reserva, que assume a coleta.
+    """
     try:
         async with session.get(config.PRIMARY_URL,
                                timeout=aiohttp.ClientTimeout(total=10)) as r:
@@ -58,9 +71,11 @@ async def primaria_saudavel(session) -> tuple[bool, str]:
             d = await r.json()
             idade = time.time() - float(d.get("ts", 0))
             if idade > config.LIVENESS_MAX_AGE:
-                return False, f"liveness velho ({idade:.0f}s)"
+                # Responde, mas o sinal de vida congelou: processo travado.
+                return False, f"liveness congelado ha {idade:.0f}s"
             if not d.get("healthy"):
-                return False, "primaria reporta nao-saudavel"
+                # Viva e respondendo. NÃO promove — o watchdog local trata.
+                return True, f"viva porem sem amostras (watchdog local trata)"
             return True, f"ok amostras={d.get('samples_total')}"
     except Exception as e:
         return False, f"inacessivel: {e}"

@@ -16,10 +16,17 @@ from .storage import MetricLogger
 L2BOOK_PAYLOAD = {"type": "l2Book", "coin": config.COIN}
 
 
+# Sem timeout explícito, o aiohttp usa 300 s. Uma conexão pendurada travaria o
+# laço pareado por cinco minutos, interrompendo a coleta silenciosamente.
+# 15 s é ~30x o P99 observado (~520 ms): generoso, mas limita o dano.
+RPC_TIMEOUT = aiohttp.ClientTimeout(total=15)
+
+
 async def measure_rtt(session: aiohttp.ClientSession) -> tuple[float, int]:
     """Dispara uma requisição l2Book e retorna (RTT em ms, status HTTP)."""
     t_envio = time.perf_counter()
-    async with session.post(f"{config.TESTNET_API_URL}/info", json=L2BOOK_PAYLOAD) as resp:
+    async with session.post(f"{config.TESTNET_API_URL}/info", json=L2BOOK_PAYLOAD,
+                            timeout=RPC_TIMEOUT) as resp:
         await resp.read()
         t_confirmacao = time.perf_counter()
         return (t_confirmacao - t_envio) * 1000.0, resp.status

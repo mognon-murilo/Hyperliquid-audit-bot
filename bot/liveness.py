@@ -27,6 +27,13 @@ class LivenessBeacon:
         self.samples = 0
         self.started = time.time()
         self._last_reported = 0     # exige amostra REAL para se declarar saudável
+        # Veredito e instante do ÚLTIMO ciclo do beacon. O endpoint HTTP deve
+        # devolver exatamente estes valores, nunca recalcular por conta própria:
+        # recalcular cria uma janela logo após cada tique em que o processo
+        # saudável aparenta estar parado, e uma reserva consultando em fase com
+        # esse ciclo promoveria a si mesma sem motivo (split-brain).
+        self.healthy = True
+        self.last_beat = self.started
 
     def record(self, n: int = 1):
         """Chamado pelos módulos de coleta a cada amostra gravada."""
@@ -52,6 +59,8 @@ class LivenessBeacon:
             while True:
                 progrediu = self.samples > self._last_reported
                 self._last_reported = self.samples
+                self.healthy = progrediu          # veredito único do ciclo
+                self.last_beat = time.time()
                 self._write(progrediu)
 
                 # Só pinga o switch externo se houve progresso real de coleta.
@@ -70,12 +79,15 @@ async def serve_liveness(beacon: "LivenessBeacon"):
     from aiohttp import web
 
     async def handler(_request):
+        # Espelha o último ciclo do beacon — mesma fonte de verdade do arquivo
+        # de liveness. `ts` é o instante daquele ciclo, não o de agora: assim,
+        # se o beacon travar, o consumidor percebe pela idade do dado.
         return web.json_response({
             "instance": config.INSTANCE_ID,
-            "ts": time.time(),
+            "ts": beacon.last_beat,
             "uptime_s": round(time.time() - beacon.started, 1),
             "samples_total": beacon.samples,
-            "healthy": beacon.samples > beacon._last_reported
+            "healthy": beacon.healthy
                        or (time.time() - beacon.started) < config.LIVENESS_GRACE,
         })
 
