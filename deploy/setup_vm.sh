@@ -71,6 +71,11 @@ gerar_unidade() {
 Description=${desc}
 After=network-online.target
 Wants=network-online.target
+# Desabilita o limitador de reinicios. Sem isto o systemd desiste apos 5
+# falhas rapidas e deixa o servico parado — inaceitavel numa coleta de
+# semanas. Estas chaves pertencem a [Unit] nas versoes recentes do systemd.
+StartLimitIntervalSec=0
+StartLimitBurst=0
 
 [Service]
 Type=simple
@@ -81,7 +86,6 @@ ${extra_env}
 ExecStart=${APP_DIR}/.venv/bin/python ${exec}
 Restart=always
 RestartSec=10
-StartLimitIntervalSec=0
 StandardOutput=journal
 StandardError=journal
 
