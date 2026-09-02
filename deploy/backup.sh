@@ -92,18 +92,25 @@ if [ -n "${BACKUP_GIT_REMOTE}" ]; then
     log "Versionando em ${BACKUP_GIT_REMOTE}"
     if [ ! -d "${REPO}/.git" ]; then
         git clone -q "${BACKUP_GIT_REMOTE}" "${REPO}" 2>/dev/null || {
-            mkdir -p "${REPO}"; (cd "${REPO}" && git init -q && \
-             git remote add origin "${BACKUP_GIT_REMOTE}"); }
+            mkdir -p "${REPO}"; (cd "${REPO}" && git init -q); }
     fi
+    # O remote é sempre reafirmado: uma execução anterior com URL incorreta
+    # deixaria o repositório local apontando para o destino errado.
+    (cd "${REPO}" && git remote remove origin 2>/dev/null; \
+                     git remote add origin "${BACKUP_GIT_REMOTE}")
+
     cp "${TMP}" "${REPO}/${NOME}.tar.gz"
     cp "${BACKUP_LOCAL_DIR}/${NOME}.sha256" "${REPO}/"
-    if (cd "${REPO}" && git add -A && \
-        git -c user.email=bot@tcc -c user.name="coletor" \
-            commit -qm "backup ${INST} ${STAMP}" && \
-        git push -q origin HEAD 2>/dev/null); then
+    saida=$( (cd "${REPO}" && git add -A && \
+              git -c user.email=bot@tcc -c user.name="coletor" \
+                  commit -qm "backup ${INST} ${STAMP}" && \
+              git push origin HEAD:main) 2>&1 )
+    if [ $? -eq 0 ]; then
         log "OK git: commit enviado"
     else
-        log "FALHA git: push nao completou"; falhas=$((falhas+1))
+        # Erro completo no log — sem isto, a causa da falha fica invisível.
+        log "FALHA git: $(echo "${saida}" | tail -3 | tr '\n' ' ')"
+        falhas=$((falhas+1))
     fi
 fi
 
