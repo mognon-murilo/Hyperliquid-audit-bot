@@ -53,7 +53,14 @@ if [ ! -f "${APP_DIR}/.env" ]; then
     sudo -u "${APP_USER}" cp .env.example .env
 fi
 chmod 600 "${APP_DIR}/.env"
-chown "${APP_USER}:${APP_USER}" "${APP_DIR}/.env"
+
+# --- 4b. Propriedade dos arquivos ----------------------------------------
+# O script roda sob sudo, mas os serviços rodam como ${APP_USER}. Sem isto,
+# qualquer diretório criado por root aqui impede o coletor de gravar
+# (PermissionError ao abrir os CSVs) e o serviço entra em ciclo de reinício.
+mkdir -p "${APP_DIR}/data/logs" "${APP_DIR}/data/backups"
+chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}"
+echo "==> Propriedade ajustada para ${APP_USER}"
 
 # --- 5. Serviços systemd --------------------------------------------------
 echo "==> Instalando unidades systemd"
