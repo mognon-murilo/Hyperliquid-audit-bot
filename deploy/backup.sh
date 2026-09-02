@@ -37,8 +37,13 @@ fi
 
 # ------------------------------------------------------------------ empacota
 if [ ! -d "${DATA_DIR}" ] || [ -z "$(ls -A "${DATA_DIR}" 2>/dev/null)" ]; then
-    log "ERRO: nenhum dado em ${DATA_DIR} — abortando"
-    exit 1
+    # Situação NORMAL na instância reserva: enquanto ociosa, ela não coleta.
+    # Sai com sucesso e sinaliza saúde — do contrário o timer falharia todas
+    # as noites e dispararia alarme falso no dead man's switch.
+    log "Nenhum dado a preservar (instancia ociosa) — nada a fazer."
+    [ -n "${BACKUP_HEALTHCHECK_URL}" ] && \
+        curl -fsS -m 15 --data "ocioso: sem dados" "${BACKUP_HEALTHCHECK_URL}" >/dev/null 2>&1
+    exit 0
 fi
 
 log "Empacotando ${DATA_DIR}"
