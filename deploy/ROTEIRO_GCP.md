@@ -32,11 +32,19 @@ git push -u origin main
 
 ## 2. Criar as VMs
 
-Abra o **Cloud Shell** no console do GCP (ícone `>_` no topo) e execute:
+O repositório é **privado**, então o Cloud Shell precisa autenticar no GitHub.
+O jeito mais simples é usar um token de acesso pessoal apenas nesta etapa:
+
+No GitHub, vá em **Settings → Developer settings → Personal access tokens →
+Fine-grained tokens**, crie um token com acesso somente-leitura ao repositório
+`Hyperliquid-audit-bot` e validade curta (7 dias bastam).
+
+Abra o **Cloud Shell** no console do GCP (ícone `>_` no topo) e execute,
+colando o token quando o Git pedir a senha (o usuário é o seu login do GitHub):
 
 ```bash
 git clone https://github.com/mognon-murilo/Hyperliquid-audit-bot.git
-cd hyperliquid-audit-bot
+cd Hyperliquid-audit-bot
 bash deploy/gcp_provisionar.sh
 ```
 
@@ -51,11 +59,19 @@ IP interno da primária. **Anote esse IP.**
 gcloud compute ssh coletor-primaria --zone=southamerica-east1-a
 ```
 
-Já dentro da VM:
+Já dentro da VM, gere uma chave SSH e cadastre-a no GitHub — ela servirá tanto
+para clonar o código quanto, depois, para enviar os backups:
 
 ```bash
-git clone https://github.com/mognon-murilo/Hyperliquid-audit-bot.git
-cd hyperliquid-audit-bot
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 && cat ~/.ssh/id_ed25519.pub
+```
+
+Copie a chave pública exibida e adicione em **GitHub → Settings → SSH and GPG
+keys → New SSH key**, com um nome como `vm-primaria-gcp`. Depois:
+
+```bash
+git clone git@github.com:mognon-murilo/Hyperliquid-audit-bot.git
+cd Hyperliquid-audit-bot
 nano .env
 ```
 
@@ -120,7 +136,7 @@ sudo nano /etc/systemd/system/hyperliquid-backup.service
 ```
 
 ```
-Environment=BACKUP_GIT_REMOTE=git@github.com:SEU_USUARIO/tcc-dados.git
+Environment=BACKUP_GIT_REMOTE=git@github.com:mognon-murilo/tcc-dados.git
 Environment=BACKUP_HEALTHCHECK_URL=https://hc-ping.com/uuid-do-backup
 ```
 
@@ -184,8 +200,8 @@ Deixe rodando dois dias antes de declarar iniciada a janela oficial. Confira:
 Ao terminar os 15 dias, baixe os dados **antes** de destruir as instâncias:
 
 ```bash
-gcloud compute scp --recurse coletor-primaria:~/hyperliquid-audit-bot/data/logs ./dados-primaria --zone=southamerica-east1-a
-gcloud compute scp --recurse coletor-reserva:~/hyperliquid-audit-bot/data/logs ./dados-reserva --zone=southamerica-east1-a
+gcloud compute scp --recurse coletor-primaria:~/Hyperliquid-audit-bot/data/logs ./dados-primaria --zone=southamerica-east1-a
+gcloud compute scp --recurse coletor-reserva:~/Hyperliquid-audit-bot/data/logs ./dados-reserva --zone=southamerica-east1-a
 ```
 
 Só então:

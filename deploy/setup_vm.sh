@@ -7,9 +7,9 @@ set -euo pipefail
 PAPEL="${1:-primaria}"
 PRIMARY_URL_ARG="${2:-}"
 APP_USER="${SUDO_USER:-$(whoami)}"
-# Home real do usuário (root usa /root, não /home/root)
-APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6)"
-APP_DIR="${APP_HOME}/hyperliquid-audit-bot"
+# Diretório do projeto deduzido da localização deste script — independe do
+# nome da pasta criada pelo git clone (que segue a capitalização do repositório).
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 
 echo "==> Provisionando papel: ${PAPEL}  (usuario: ${APP_USER})"
