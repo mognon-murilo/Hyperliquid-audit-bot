@@ -99,6 +99,14 @@ if [ -n "${BACKUP_GIT_REMOTE}" ]; then
     (cd "${REPO}" && git remote remove origin 2>/dev/null; \
                      git remote add origin "${BACKUP_GIT_REMOTE}")
 
+    # Sincroniza com o remoto ANTES de adicionar o novo pacote. As duas
+    # instâncias enviam para o mesmo repositório; sem isto, a segunda a
+    # empurrar é rejeitada por non-fast-forward e o backup falha em silêncio
+    # até alguém investigar. Os nomes de arquivo incluem instância e horário,
+    # então não há colisão de conteúdo — apenas de histórico.
+    (cd "${REPO}" && git fetch -q origin main 2>/dev/null && \
+                     git reset -q --hard FETCH_HEAD 2>/dev/null) || true
+
     cp "${TMP}" "${REPO}/${NOME}.tar.gz"
     cp "${BACKUP_LOCAL_DIR}/${NOME}.sha256" "${REPO}/"
     saida=$( (cd "${REPO}" && git add -A && \
