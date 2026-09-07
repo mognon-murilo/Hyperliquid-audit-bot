@@ -152,7 +152,9 @@ EOF
 
 systemctl daemon-reload
 for s in ${SERVICOS}; do systemctl enable "$s" >/dev/null 2>&1; done
-systemctl enable hyperliquid-backup.timer >/dev/null 2>&1
+# --now: `enable` sozinho so agenda para o proximo boot. Sem isto o timer
+# fica habilitado porem INATIVO ate a VM reiniciar — e o backup nunca roda.
+systemctl enable --now hyperliquid-backup.timer >/dev/null 2>&1
 
 if ! grep -q '^Environment=BACKUP_' /etc/systemd/system/hyperliquid-backup.service; then
     echo
