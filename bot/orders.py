@@ -116,6 +116,8 @@ async def cancelar_orfas(info, exchange, logger, loop) -> int:
     detalhe = ""
     for i in range(0, len(alvos), config.ORDER_CANCEL_BATCH):
         lote = alvos[i:i + config.ORDER_CANCEL_BATCH]
+        if i:                      # espaça os lotes conforme o ritmo permitido
+            await asyncio.sleep(config.ORDER_CANCEL_PACING)
         try:
             res = await loop.run_in_executor(
                 None, lambda L=lote: exchange.bulk_cancel(L))
@@ -274,21 +276,11 @@ async def order_rtt_loop(logger: MetricLogger):
                        rtt_ms=round(rtt, 3),
                        http_status=result.get("status", "err") if isinstance(result, dict) else "err",
                        error=erro)
-            # O cancelamento tem tratamento próprio e retorno verificado.
-            # Antes, o resultado era descartado: uma recusa aqui era invisível,
-            # a ordem ficava em repouso e o teto do ativo acabava esgotado.
-            if oid:
-                try:
-                    res_c = await loop.run_in_executor(
-                        None, lambda: exchange.cancel(config.COIN, oid))
-                    ok, msg = _resultado_ok(res_c)
-                    if not ok:
-                        logger.log(source="hyperliquid_testnet", mode="cancel_falhou",
-                                   rtt_ms="", http_status="err",
-                                   error=f"oid={oid}: {msg}")
-                except Exception as e:
-                    logger.log(source="hyperliquid_testnet", mode="cancel_falhou",
-                               rtt_ms="", http_status="", error=f"oid={oid}: {e}")
+            # NÃO se cancela aqui. O cancelamento imediato chegaria menos de
+            # 10 s após o envio da ordem e seria recusado pelo limite do
+            # endereço, deixando a ordem em repouso — exatamente o acúmulo que
+            # travou a janela de setembro. A limpeza fica a cargo da varredura
+            # em lote abaixo: uma requisição cancela até 100 de uma vez.
         except Exception as e:
             logger.log(source="hyperliquid_testnet", mode="signed_order",
                        rtt_ms="", http_status="", error=str(e))

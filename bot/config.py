@@ -34,8 +34,12 @@ STRESS_PAUSE = 60          # segundos entre rajadas (janela de recuperação do 
 # Intervalos (segundos)
 LATENCY_INTERVAL = 5       # amostragem RTT em regime passivo
 ORDER_INTERVAL = 30        # amostragem RTT de ordem assinada
-ORDER_SWEEP_EVERY = 20     # varre ordens orfas a cada N ciclos (~10 min)
+ORDER_SWEEP_EVERY = 10     # varre ordens orfas a cada N ciclos (~5 min)
 ORDER_CANCEL_BATCH = 100   # ordens por chamada de bulk_cancel
+# Esgotada a cota vitalicia do endereco (10k + 1 por USDC negociado), o
+# endpoint de execucao passa a atender ~1 requisicao a cada 10 s. Lotes
+# enviados mais rapido que isso sao recusados.
+ORDER_CANCEL_PACING = 11   # segundos entre lotes de cancelamento
 HEARTBEAT_TIMEOUT = 10     # sem mensagens WS -> registra falha
 RECONNECT_BACKOFF = [1, 2, 5, 10, 30]
 
