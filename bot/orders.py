@@ -60,6 +60,70 @@ def parse_order_result(res) -> tuple[int | None, str]:
     return oid, str(st.get("error", "") or ("" if oid else st))
 
 
+def _resultado_ok(res) -> tuple[bool, str]:
+    """Normaliza a resposta de um cancelamento: (sucesso, mensagem).
+
+    O SDK devolve 'statuses' como lista de strings no cancel e de dicts na
+    ordem. Esta função aceita ambos — sem isso, um cancelamento recusado seria
+    indistinguível de um bem-sucedido.
+    """
+    if not isinstance(res, dict):
+        return False, str(res)
+    if res.get("status") != "ok":
+        return False, str(res)
+    resp = res.get("response")
+    if not isinstance(resp, dict):
+        return True, ""
+    for st in resp.get("data", {}).get("statuses", []):
+        if isinstance(st, dict) and st.get("error"):
+            return False, str(st["error"])
+        if isinstance(st, str) and st != "success":
+            return False, st
+    return True, ""
+
+
+async def cancelar_orfas(info, exchange, logger, loop) -> int:
+    """Cancela toda ordem aberta do ativo — drena órfãs de ciclos anteriores.
+
+    Sem esta varredura, um cancelamento que falhe deixa a ordem em repouso
+    indefinidamente. O acúmulo esgota o teto de ordens abertas do ativo e, a
+    partir daí, a rede recusa TODA ordem nova com 'Too many open orders' —
+    inclusive as IOC da execução controlada. A coleta trava sem se recuperar,
+    pois uma ordem recusada não devolve oid e portanto nada é cancelado.
+    Foi exatamente assim que a janela iniciada em 04/09/2026 parou de produzir
+    medições válidas após 7 horas.
+    """
+    master = master_address()
+    try:
+        abertas = await loop.run_in_executor(None, lambda: info.open_orders(master))
+    except Exception as e:
+        logger.log(source="hyperliquid_testnet", mode="sweep",
+                   rtt_ms="", http_status="", error=f"listagem falhou: {e}")
+        return 0
+
+    alvos = [o for o in abertas if o.get("coin") == config.COIN and o.get("oid")]
+    canceladas = 0
+    for o in alvos:
+        try:
+            res = await loop.run_in_executor(
+                None, lambda oid=o["oid"]: exchange.cancel(config.COIN, oid))
+            ok, msg = _resultado_ok(res)
+            if ok:
+                canceladas += 1
+            else:
+                logger.log(source="hyperliquid_testnet", mode="sweep",
+                           rtt_ms="", http_status="err",
+                           error=f"cancel oid={o['oid']}: {msg}")
+        except Exception as e:
+            logger.log(source="hyperliquid_testnet", mode="sweep",
+                       rtt_ms="", http_status="", error=f"cancel oid={o['oid']}: {e}")
+
+    logger.log(source="hyperliquid_testnet", mode="sweep",
+               rtt_ms="", http_status="ok",
+               error=f"abertas={len(alvos)} canceladas={canceladas}")
+    return canceladas
+
+
 def round_px(px: float) -> float:
     """Preço válido na Hyperliquid: máx. 5 algarismos significativos."""
     from decimal import Decimal
@@ -162,12 +226,20 @@ def verify_setup() -> None:
 
 
 async def order_rtt_loop(logger: MetricLogger):
-    """Ordem limitada ALO longe do mercado -> RTT -> cancelamento."""
+    """Ordem limitada ALO longe do mercado -> RTT -> cancelamento verificado."""
     if not config.HL_PRIVATE_KEY:
         return
     wallet, info, exchange = _make_clients()
     loop = asyncio.get_running_loop()
+
+    # A execução anterior pode ter deixado o livro entulhado de órfãs; sem
+    # limpar antes de começar, a coleta já nasce recusada pelo teto do ativo.
+    n = await cancelar_orfas(info, exchange, logger, loop)
+    print(f"[orders] varredura inicial: {n} ordem(ns) orfa(s) cancelada(s)")
+
+    ciclo = 0
     while True:
+        ciclo += 1
         try:
             mids = await loop.run_in_executor(None, info.all_mids)
             px = round_px(float(mids[config.COIN]) * 0.80)  # 20% abaixo: nunca executa
@@ -186,12 +258,30 @@ async def order_rtt_loop(logger: MetricLogger):
                        rtt_ms=round(rtt, 3),
                        http_status=result.get("status", "err") if isinstance(result, dict) else "err",
                        error=erro)
+            # O cancelamento tem tratamento próprio e retorno verificado.
+            # Antes, o resultado era descartado: uma recusa aqui era invisível,
+            # a ordem ficava em repouso e o teto do ativo acabava esgotado.
             if oid:
-                await loop.run_in_executor(
-                    None, lambda: exchange.cancel(config.COIN, oid))
+                try:
+                    res_c = await loop.run_in_executor(
+                        None, lambda: exchange.cancel(config.COIN, oid))
+                    ok, msg = _resultado_ok(res_c)
+                    if not ok:
+                        logger.log(source="hyperliquid_testnet", mode="cancel_falhou",
+                                   rtt_ms="", http_status="err",
+                                   error=f"oid={oid}: {msg}")
+                except Exception as e:
+                    logger.log(source="hyperliquid_testnet", mode="cancel_falhou",
+                               rtt_ms="", http_status="", error=f"oid={oid}: {e}")
         except Exception as e:
             logger.log(source="hyperliquid_testnet", mode="signed_order",
                        rtt_ms="", http_status="", error=str(e))
+
+        # Rede de segurança: ainda que cancelamentos individuais falhem, a
+        # varredura periódica drena o livro antes de atingir o teto do ativo.
+        if ciclo % config.ORDER_SWEEP_EVERY == 0:
+            await cancelar_orfas(info, exchange, logger, loop)
+
         await asyncio.sleep(config.ORDER_INTERVAL)
 
 

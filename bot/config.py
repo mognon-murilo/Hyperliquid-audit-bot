@@ -34,6 +34,7 @@ STRESS_PAUSE = 60          # segundos entre rajadas (janela de recuperação do 
 # Intervalos (segundos)
 LATENCY_INTERVAL = 5       # amostragem RTT em regime passivo
 ORDER_INTERVAL = 30        # amostragem RTT de ordem assinada
+ORDER_SWEEP_EVERY = 20     # varre ordens orfas a cada N ciclos (~10 min)
 HEARTBEAT_TIMEOUT = 10     # sem mensagens WS -> registra falha
 RECONNECT_BACKOFF = [1, 2, 5, 10, 30]
 
