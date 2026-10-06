@@ -101,26 +101,42 @@ async def cancelar_orfas(info, exchange, logger, loop) -> int:
                    rtt_ms="", http_status="", error=f"listagem falhou: {e}")
         return 0
 
-    alvos = [o for o in abertas if o.get("coin") == config.COIN and o.get("oid")]
-    canceladas = 0
-    for o in alvos:
+    alvos = [{"coin": config.COIN, "oid": o["oid"]}
+             for o in abertas if o.get("coin") == config.COIN and o.get("oid")]
+    if not alvos:
+        logger.log(source="hyperliquid_testnet", mode="sweep",
+                   rtt_ms="", http_status="ok", error="abertas=0")
+        return 0
+
+    # Em lotes, via bulk_cancel: cancelar uma a uma gastaria uma requisição por
+    # ordem. Com o livro no teto (1000 ordens) isso leva dezenas de minutos e
+    # esgota a cota da conta — que na Hyperliquid é proporcional ao volume
+    # negociado — antes de conseguir drenar o acúmulo.
+    canceladas = falhas = 0
+    detalhe = ""
+    for i in range(0, len(alvos), config.ORDER_CANCEL_BATCH):
+        lote = alvos[i:i + config.ORDER_CANCEL_BATCH]
         try:
             res = await loop.run_in_executor(
-                None, lambda oid=o["oid"]: exchange.cancel(config.COIN, oid))
-            ok, msg = _resultado_ok(res)
-            if ok:
-                canceladas += 1
+                None, lambda L=lote: exchange.bulk_cancel(L))
+            if isinstance(res, dict) and res.get("status") == "ok":
+                for st in res.get("response", {}).get("data", {}).get("statuses", []):
+                    if st == "success":
+                        canceladas += 1
+                    else:
+                        falhas += 1
+                        detalhe = detalhe or str(st)[:120]
             else:
-                logger.log(source="hyperliquid_testnet", mode="sweep",
-                           rtt_ms="", http_status="err",
-                           error=f"cancel oid={o['oid']}: {msg}")
+                falhas += len(lote)
+                detalhe = detalhe or str(res)[:120]
         except Exception as e:
-            logger.log(source="hyperliquid_testnet", mode="sweep",
-                       rtt_ms="", http_status="", error=f"cancel oid={o['oid']}: {e}")
+            falhas += len(lote)
+            detalhe = detalhe or str(e)[:120]
 
     logger.log(source="hyperliquid_testnet", mode="sweep",
-               rtt_ms="", http_status="ok",
-               error=f"abertas={len(alvos)} canceladas={canceladas}")
+               rtt_ms="", http_status="ok" if not falhas else "err",
+               error=f"abertas={len(alvos)} canceladas={canceladas} "
+                     f"falhas={falhas} {detalhe}".strip())
     return canceladas
 
 
