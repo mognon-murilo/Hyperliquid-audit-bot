@@ -115,8 +115,13 @@ Environment=PRIMARY_URL=${PRIMARY_URL_ARG}" "${APP_USER}"
     # Vive na reserva de propósito: o limite de taxa incide por endereço de
     # origem, e aplicar carga a partir da primária degradaria as leituras
     # passivas medidas no mesmo instante. Duas execuções diárias cobrem
-    # janelas de mercado distintas — 03h UTC em período ocioso e 15h30 UTC
+    # janelas de mercado distintas — 04h UTC em período ocioso e 15h30 UTC
     # com a bolsa norte-americana aberta.
+    #
+    # O horário foge de propósito das 03h, quando roda o backup: o ensaio leva
+    # uns seis minutos e empacotar arquivos em escrita produz a advertência
+    # "file changed as we read it", com a última linha possivelmente truncada
+    # no pacote.
     cat > /etc/systemd/system/hyperliquid-estresse.service <<EOF
 [Unit]
 Description=Ensaio de estresse — curva de admissao do endpoint publico
@@ -139,7 +144,7 @@ EOF
 Description=Dispara o ensaio de estresse em duas janelas de mercado por dia
 
 [Timer]
-OnCalendar=*-*-* 03:00:00
+OnCalendar=*-*-* 04:00:00
 OnCalendar=*-*-* 15:30:00
 Persistent=true
 RandomizedDelaySec=300
