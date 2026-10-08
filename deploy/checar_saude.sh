@@ -60,8 +60,10 @@ else av "ultima amostra ha ${idade}s — coleta possivelmente parada"; fi
 
 # --- 3. Cadência por fluxo na última hora ----------------------------------
 tt "CADENCIA (ultima hora)"
+# Restrito a mode=passive: as ordens assinadas tambem tem fonte
+# hyperliquid_testnet e inflariam a razao de pareamento sem significado.
 conta_src() {
-  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $4==v {n++} END{print n+0}' $L
+  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $4==v && $5=="passive" {n++} END{print n+0}' $L
 }
 conta_modo() {
   awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $5==v {n++} END{print n+0}' $L
