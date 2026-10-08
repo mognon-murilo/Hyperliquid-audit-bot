@@ -110,6 +110,43 @@ else
         "Environment=INSTANCE_ID=vm-reserva
 Environment=PRIMARY_URL=${PRIMARY_URL_ARG}" "${APP_USER}"
     SERVICOS="hyperliquid-standby"
+
+    # --- Ensaio de estresse (curva de admissão) ---------------------------
+    # Vive na reserva de propósito: o limite de taxa incide por endereço de
+    # origem, e aplicar carga a partir da primária degradaria as leituras
+    # passivas medidas no mesmo instante. Duas execuções diárias cobrem
+    # janelas de mercado distintas — 03h UTC em período ocioso e 15h30 UTC
+    # com a bolsa norte-americana aberta.
+    cat > /etc/systemd/system/hyperliquid-estresse.service <<EOF
+[Unit]
+Description=Ensaio de estresse — curva de admissao do endpoint publico
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=${APP_USER}
+WorkingDirectory=${APP_DIR}
+Environment=PYTHONUNBUFFERED=1
+Environment=INSTANCE_ID=vm-reserva-estresse
+ExecStart=/bin/bash ${APP_DIR}/deploy/rodar_estresse.sh
+StandardOutput=journal
+StandardError=journal
+EOF
+
+    cat > /etc/systemd/system/hyperliquid-estresse.timer <<'EOF'
+[Unit]
+Description=Dispara o ensaio de estresse em duas janelas de mercado por dia
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+OnCalendar=*-*-* 15:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
 fi
 
 # --- 6. Backup verificado (ambos os papéis) -------------------------------
@@ -155,6 +192,9 @@ for s in ${SERVICOS}; do systemctl enable "$s" >/dev/null 2>&1; done
 # --now: `enable` sozinho so agenda para o proximo boot. Sem isto o timer
 # fica habilitado porem INATIVO ate a VM reiniciar — e o backup nunca roda.
 systemctl enable --now hyperliquid-backup.timer >/dev/null 2>&1
+if [ "${PAPEL}" = "reserva" ]; then
+    systemctl enable --now hyperliquid-estresse.timer >/dev/null 2>&1
+fi
 
 if ! grep -q '^Environment=BACKUP_' /etc/systemd/system/hyperliquid-backup.service; then
     echo
