@@ -90,3 +90,4 @@ WITNESS_URL = os.environ.get("WITNESS_URL", TESTNET_API_URL + "/info")
 CONTROLLED_FILL_ENABLED = os.environ.get("CONTROLLED_FILL", "1") == "1"
 CONTROLLED_FILL_INTERVAL = 3600    # de hora em hora
 CONTROLLED_FILL_NOTIONAL = 12.0    # USD por ordem (mínimo da rede é ~$10)
+CONTROLLED_FILL_RETRIES = 4        # tentativas quando recusada por cota

@@ -319,18 +319,37 @@ async def controlled_fill_loop(logger: MetricLogger, get_public_ref):
                 await asyncio.sleep(30)
                 continue
 
-            # Referência pública no instante do ENVIO (não do fill)
-            ref = ask if comprar else bid
-            mid = (bid + ask) / 2
-            sz = round(config.CONTROLLED_FILL_NOTIONAL / mid, 4)
-            # IOC agressiva: 0,5% além do topo garante cruzamento do spread
-            px = round_px(ref * (1.005 if comprar else 0.995))
+            # Tentativas espaçadas: o laço de RTT envia uma ordem a cada 30 s e
+            # cada envio bloqueia os 10 s seguintes no limite do endereço. Uma
+            # execução que chegue em instante aleatório cai em janela bloqueada
+            # cerca de um terço das vezes — foi o que custou 9 de 24 execuções
+            # em 07/10/2026. Repetir após o bloqueio recupera essas amostras.
+            # A referência pública é relida a cada tentativa: o preço do envio
+            # efetivo é o que vale para o slippage, não o da primeira tentativa.
+            res = None
+            for tentativa in range(config.CONTROLLED_FILL_RETRIES):
+                if tentativa:
+                    await asyncio.sleep(config.ORDER_CANCEL_PACING)
+                    bid, ask = get_public_ref()
+                    if not bid or not ask:
+                        continue
 
-            t0 = time.perf_counter()
-            res = await loop.run_in_executor(
-                None, lambda: exchange.order(
-                    config.COIN, comprar, sz, px, {"limit": {"tif": "Ioc"}}))
-            rtt = (time.perf_counter() - t0) * 1000.0
+                ref = ask if comprar else bid      # preço no instante do ENVIO
+                mid = (bid + ask) / 2
+                sz = round(config.CONTROLLED_FILL_NOTIONAL / mid, 4)
+                # IOC agressiva: 0,5% além do topo garante cruzamento do spread
+                px = round_px(ref * (1.005 if comprar else 0.995))
+
+                t0 = time.perf_counter()
+                res = await loop.run_in_executor(
+                    None, lambda: exchange.order(
+                        config.COIN, comprar, sz, px, {"limit": {"tif": "Ioc"}}))
+                rtt = (time.perf_counter() - t0) * 1000.0
+
+                # Só vale repetir quando a recusa é de cota; qualquer outro
+                # desfecho (executou, ou falhou por outro motivo) é definitivo.
+                if "cumulative requests" not in str(res):
+                    break
 
             exec_px = _filled_px(res)
             if exec_px:
