@@ -13,6 +13,7 @@ TMP="/tmp/${NOME}.tar.gz"
 BACKUP_LOCAL_DIR="${BACKUP_LOCAL_DIR:-${APP_DIR}/data/backups}"
 BACKUP_PEER="${BACKUP_PEER:-}"
 BACKUP_GIT_REMOTE="${BACKUP_GIT_REMOTE:-}"
+BACKUP_GIT_MANTER="${BACKUP_GIT_MANTER:-5}"   # pacotes mantidos por instancia
 BACKUP_HEALTHCHECK_URL="${BACKUP_HEALTHCHECK_URL:-}"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -109,6 +110,17 @@ if [ -n "${BACKUP_GIT_REMOTE}" ]; then
 
     cp "${TMP}" "${REPO}/${NOME}.tar.gz"
     cp "${BACKUP_LOCAL_DIR}/${NOME}.sha256" "${REPO}/"
+
+    # Poda. Cada pacote empacota TODOS os registros acumulados, de modo que os
+    # antigos sao subconjuntos estritos do mais recente: guardar dezenas e
+    # guardar o mesmo conjunto aninhado dezenas de vezes. Sem poda o
+    # repositorio chegou a 1,9 GB em 34 dias. Mantem-se os N mais recentes
+    # POR INSTANCIA, para que uma nao apague os pacotes da outra.
+    ls -1t "${REPO}"/backup_${INST}_*.tar.gz 2>/dev/null \
+    | tail -n +$((BACKUP_GIT_MANTER + 1)) \
+    | while read -r antigo; do
+        rm -f "${antigo}" "${antigo%.tar.gz}.sha256"
+      done
     saida=$( (cd "${REPO}" && git add -A && \
               git -c user.email=bot@tcc -c user.name="coletor" \
                   commit -qm "backup ${INST} ${STAMP}" && \
