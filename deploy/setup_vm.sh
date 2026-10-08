@@ -158,6 +158,17 @@ fi
 # Instalado em toda instância: a reserva também coleta quando promovida,
 # e esses dados precisam da mesma proteção.
 echo "==> Instalando backup diario"
+# Preserva os destinos configurados a mao. Reexecutar este script regenera o
+# arquivo de servico do zero, e sem esta salvaguarda a configuracao manual e
+# apagada em silencio: foi o que ocorreu na reserva em 08/10/2026, deixando os
+# dados sem copia externa ate alguem perceber.
+BACKUP_ENV_EXISTENTE=""
+if [ -f /etc/systemd/system/hyperliquid-backup.service ]; then
+    BACKUP_ENV_EXISTENTE=$(grep '^Environment=BACKUP_' \
+        /etc/systemd/system/hyperliquid-backup.service 2>/dev/null || true)
+    [ -n "${BACKUP_ENV_EXISTENTE}" ] && \
+        echo "    preservando $(echo "${BACKUP_ENV_EXISTENTE}" | wc -l) destino(s) ja configurado(s)"
+fi
 cat > /etc/systemd/system/hyperliquid-backup.service <<EOF
 [Unit]
 Description=Backup verificado dos dados coletados
@@ -174,6 +185,7 @@ EnvironmentFile=-${APP_DIR}/.env
 # Environment=BACKUP_PEER=usuario@IP_PRIVADO_DA_OUTRA_VM:/home/usuario/backups
 # Environment=BACKUP_GIT_REMOTE=git@github.com:usuario/repositorio-privado.git
 # Environment=BACKUP_HEALTHCHECK_URL=https://hc-ping.com/uuid-do-backup
+${BACKUP_ENV_EXISTENTE}
 ExecStart=/bin/bash ${APP_DIR}/deploy/backup.sh
 StandardOutput=journal
 StandardError=journal
