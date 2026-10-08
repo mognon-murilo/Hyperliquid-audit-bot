@@ -28,7 +28,9 @@ tt "INVENTARIO"
 for p in latency slippage heartbeat watchdog; do
   f=$(ls -1 ${p}_*.csv 2>/dev/null | wc -l)
   [ "$f" -eq 0 ] && { av "$p: nenhum arquivo"; continue; }
-  res=$(awk -F, "$SEM_CAB"' {n++; if(!min || $1+0<min) min=$1+0; if($1+0>max) max=$1+0}
+  # O filtro $1+0>0 descarta linhas de lixo (corpo de erro HTTP vazado para o
+  # CSV). Sem ele, uma linha invalida zera o minimo e a data de inicio sai errada.
+  res=$(awk -F, "$SEM_CAB"' $1+0>0 {n++; if(!min || $1+0<min) min=$1+0; if($1+0>max) max=$1+0}
                             END{printf "%d %d %d", n+0, min+0, max+0}' ${p}_*.csv)
   set -- $res
   printf "   %-10s %2d arq | %9d linhas | %s -> %s | %.2f dias\n" \
