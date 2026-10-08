@@ -133,7 +133,10 @@ Type=oneshot
 User=${APP_USER}
 WorkingDirectory=${APP_DIR}
 Environment=PYTHONUNBUFFERED=1
-Environment=INSTANCE_ID=vm-reserva-estresse
+# Sem sobrescrever INSTANCE_ID: a maquina e a mesma, e a coluna de modo
+# (stress_/admission_) ja distingue o ensaio de qualquer outro dado. Dois
+# rotulos para uma so instancia apenas criam risco de a analise filtrar por
+# um deles e perder o resto.
 ExecStart=/bin/bash ${APP_DIR}/deploy/rodar_estresse.sh
 StandardOutput=journal
 StandardError=journal
