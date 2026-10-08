@@ -24,16 +24,25 @@ av() { echo "   !! $*"; alertas=$((alertas+1)); }
 ok() { echo "   ok  $*"; }
 tt() { echo; echo "== $* =="; }
 
-L=$(ls -t "$LOGS"/latency_*.csv   2>/dev/null | head -1)
-S=$(ls -t "$LOGS"/slippage_*.csv  2>/dev/null | head -1)
-H=$(ls -t "$LOGS"/heartbeat_*.csv 2>/dev/null | head -1)
-[ -n "${L:-}" ] || { echo "!! nenhum arquivo de latencia encontrado"; exit 1; }
+# Arquivo mais recente (frescor, varredura) e os DOIS mais recentes (contagens).
+# Um reinicio abre arquivo novo: lendo so o ultimo, uma verificacao feita logo
+# apos o reinicio enxerga poucos minutos de dados e acusa cadencia baixa onde
+# a taxa esta correta. Ler os dois atravessa essa fronteira.
+LNEW=$(ls -t "$LOGS"/latency_*.csv   2>/dev/null | head -1)
+SNEW=$(ls -t "$LOGS"/slippage_*.csv  2>/dev/null | head -1)
+H=$(ls -t "$LOGS"/heartbeat_*.csv    2>/dev/null | head -1)
+L=$(ls -t "$LOGS"/latency_*.csv      2>/dev/null | head -2 | tr '
+' ' ')
+S=$(ls -t "$LOGS"/slippage_*.csv     2>/dev/null | head -2 | tr '
+' ' ')
+[ -n "${LNEW:-}" ] || { echo "!! nenhum arquivo de latencia encontrado"; exit 1; }
 
 T1=$((AGORA-JAN))
 T24=$((AGORA-DIA))
 
 echo "Verificacao de integridade — $(date -u '+%Y-%m-%d %H:%M UTC')"
-echo "Arquivo corrente: $(basename "$L")"
+echo "Arquivos lidos : $(for f in $L; do basename "$f"; done | tr "
+" " ")"
 
 # --- 1. Serviço ------------------------------------------------------------
 tt "SERVICO"
@@ -44,7 +53,7 @@ est=$(systemctl is-active hyperliquid-bot 2>/dev/null || echo desconhecido)
 # Sem isto, um coletor congelado passa na verificação: as últimas linhas do
 # arquivo continuam lá, limpas, apenas velhas.
 tt "FRESCOR"
-ult=$(tail -1 "$L" | cut -d, -f1)
+ult=$(tail -1 "$LNEW" | cut -d, -f1)
 idade=$(awk -v a="$AGORA" -v u="$ult" 'BEGIN{printf "%d", a-u}')
 if [ "$idade" -le 120 ]; then ok "ultima amostra ha ${idade}s"
 else av "ultima amostra ha ${idade}s — coleta possivelmente parada"; fi
@@ -52,10 +61,10 @@ else av "ultima amostra ha ${idade}s — coleta possivelmente parada"; fi
 # --- 3. Cadência por fluxo na última hora ----------------------------------
 tt "CADENCIA (ultima hora)"
 conta_src() {
-  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $4==v {n++} END{print n+0}' "$L"
+  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $4==v {n++} END{print n+0}' $L
 }
 conta_modo() {
-  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $5==v {n++} END{print n+0}' "$L"
+  awk -F, -v v="$1" -v t="$T1" '{gsub(/\r/,"")} $1>t && $5==v {n++} END{print n+0}' $L
 }
 hl=$(conta_src hyperliquid_testnet)
 bn=$(conta_src binance)
@@ -76,7 +85,7 @@ fi
 
 # --- 4. Validade das ordens assinadas --------------------------------------
 tt "VALIDADE DAS ORDENS ASSINADAS (ultima hora)"
-lim=$(awk -F, -v t="$T1" '{gsub(/\r/,"")} $1>t && $5=="signed_order" && $8=="" {n++} END{print n+0}' "$L")
+lim=$(awk -F, -v t="$T1" '{gsub(/\r/,"")} $1>t && $5=="signed_order" && $8=="" {n++} END{print n+0}' $L)
 if [ "$so" -gt 0 ]; then
   pct=$(awk -v a="$lim" -v b="$so" 'BEGIN{printf "%.1f", 100*a/b}')
   bom=$(awk -v p="$pct" 'BEGIN{print (p>=90)?1:0}')
@@ -85,7 +94,7 @@ if [ "$so" -gt 0 ]; then
   else
     av "limpas: $lim/$so (${pct}%) — abaixo de 90%"
     echo "   erros mais frequentes:"
-    awk -F, -v t="$T1" '{gsub(/\r/,"")} $1>t && $5=="signed_order" && $8!=""{print substr($8,1,50)}' "$L" \
+    awk -F, -v t="$T1" '{gsub(/\r/,"")} $1>t && $5=="signed_order" && $8!=""{print substr($8,1,50)}' $L \
       | sort | uniq -c | sort -rn | head -3 | sed 's/^/     /'
   fi
 else
@@ -97,7 +106,7 @@ fi
 tt "PLAUSIBILIDADE DOS VALORES"
 mediana() {
   awk -F, -v t="$T1" -v m="$1" -v s="$2" \
-      '{gsub(/\r/,"")} $1>t && $5==m && ($4==s||s=="") && $6!="" {print $6}' "$L" \
+      '{gsub(/\r/,"")} $1>t && $5==m && ($4==s||s=="") && $6!="" {print $6}' $L \
   | sort -n \
   | awk '{v[NR]=$1} END{if(NR) printf "%.1f", (NR%2)?v[(NR+1)/2]:(v[NR/2]+v[NR/2+1])/2; else print "NA"}'
 }
@@ -118,8 +127,8 @@ done
 # --- 6. Slippage: as execuções próprias continuam saindo? ------------------
 tt "SLIPPAGE (ultimas 24 h)"
 if [ -n "${S:-}" ]; then
-  pc=$(awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled"{n++} END{print n+0}' "$S")
-  pv=$(awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8!=""{n++} END{print n+0}' "$S")
+  pc=$(awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled"{n++} END{print n+0}' $S)
+  pv=$(awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8!=""{n++} END{print n+0}' $S)
   [ "$pc" -ge 15 ] && ok "execucoes tentadas: $pc (esperado ~24)" \
                    || av "execucoes tentadas: $pc em 24 h — abaixo do esperado"
   if [ "$pc" -gt 0 ]; then
@@ -127,10 +136,10 @@ if [ -n "${S:-}" ]; then
     # Ordem IOC que nao cruza o spread nao gera fill: alguma perda e normal.
     [ "$taxa" -ge 50 ] && ok "com slippage calculado: $pv/$pc (${taxa}%)" \
                        || av "com slippage calculado: $pv/$pc (${taxa}%) — taxa de execucao baixa"
-    awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8!=""{print $8}' "$S" \
+    awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8!=""{print $8}' $S \
       | sort -n | awk '{v[NR]=$1} END{if(NR) printf "       faixa: min %s | max %s | n=%d\n", v[1], v[NR], NR}'
     echo "   motivos das nao executadas:"
-    awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8==""{print substr($10,1,60)}' "$S" \
+    awk -F, -v t="$T24" '{gsub(/\r/,"")} $1>t && $9=="private_controlled" && $8==""{print substr($10,1,60)}' $S \
       | sort | uniq -c | sort -rn | head -3 | sed 's/^/     /'
   fi
 else
@@ -156,7 +165,7 @@ print(len(Info(c.TESTNET_API_URL, skip_ws=True).open_orders(o.master_address()))
   else av "ordens abertas: $ab — acumulo acima do normal, reiniciar com a correcao"
   fi
 fi
-echo "   ultima varredura: $(grep ',sweep,' "$L" | tail -1 | cut -d, -f8 | tr -d '\r')"
+echo "   ultima varredura: $(grep ',sweep,' "$LNEW" | tail -1 | cut -d, -f8 | tr -d '\r')"
 
 # --- 9. Disco ---------------------------------------------------------------
 tt "DISCO"
