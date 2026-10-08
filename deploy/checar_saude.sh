@@ -30,7 +30,7 @@ tt() { echo; echo "== $* =="; }
 # a taxa esta correta. Ler os dois atravessa essa fronteira.
 LNEW=$(ls -t "$LOGS"/latency_*.csv   2>/dev/null | head -1)
 SNEW=$(ls -t "$LOGS"/slippage_*.csv  2>/dev/null | head -1)
-H=$(ls -t "$LOGS"/heartbeat_*.csv    2>/dev/null | head -1)
+H=$(ls -t "$LOGS"/heartbeat_*.csv    2>/dev/null | head -2 | tr '\n' ' ')
 L=$(ls -t "$LOGS"/latency_*.csv      2>/dev/null | head -2 | tr '
 ' ' ')
 S=$(ls -t "$LOGS"/slippage_*.csv     2>/dev/null | head -2 | tr '
@@ -151,9 +151,22 @@ fi
 # --- 7. Continuidade --------------------------------------------------------
 tt "CONTINUIDADE"
 if [ -n "${H:-}" ]; then
-  mg=$(awk -F, '{gsub(/\r/,"")} $4=="beat" && $5!=""{if($5+0>m) m=$5+0} END{printf "%.0f", m+0}' "$H")
-  [ "${mg:-0}" -le 60000 ] && ok "maior intervalo no arquivo: $((mg/1000))s" \
-                           || av "maior intervalo no arquivo: $((mg/1000))s"
+  mg=$(awk -F, '{gsub(/\r/,"")} $4=="beat" && $5!=""{if($5+0>m) m=$5+0} END{printf "%.0f", m+0}' $H)
+  [ "${mg:-0}" -le 60000 ] && ok "maior intervalo: $((mg/1000))s" \
+                           || av "maior intervalo: $((mg/1000))s"
+  # Toda parada acima de 30 s fica listada: as paradas sao eventos a declarar
+  # na analise, e some-las da a indisponibilidade real da janela amostral.
+  # Sem strftime, que e extensao do gawk e o Ubuntu usa mawk por padrao.
+  echo "   paradas acima de 30 s nos dois arquivos mais recentes:"
+  awk -F, '{gsub(/\r/,"")} $4=="beat" && $5+0>30000 {printf "%d %.0f\n", $1, $5/1000}' $H \
+  | while read -r ts seg; do
+      printf "     %s UTC  %s s\n" "$(date -u -d "@$ts" '+%Y-%m-%d %H:%M:%S')" "$seg"
+    done
+  res=$(awk -F, '{gsub(/\r/,"")} $4=="beat" && $5+0>30000 {n++; t+=$5/1000}
+                 END{printf "%d %.0f", n+0, t+0}' $H)
+  np=${res% *}; tp=${res#* }
+  [ "$np" -eq 0 ] && echo "     nenhuma" \
+                  || echo "     total: ${np} parada(s), ${tp} s de indisponibilidade"
 fi
 
 # --- 8. Ordens em repouso ---------------------------------------------------
