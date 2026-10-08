@@ -116,8 +116,10 @@ async def cancelar_orfas(info, exchange, logger, loop) -> int:
     detalhe = ""
     for i in range(0, len(alvos), config.ORDER_CANCEL_BATCH):
         lote = alvos[i:i + config.ORDER_CANCEL_BATCH]
-        if i:                      # espaça os lotes conforme o ritmo permitido
-            await asyncio.sleep(config.ORDER_CANCEL_PACING)
+        # Espaça TODOS os lotes, inclusive o primeiro: a varredura dispara logo
+        # após o laço ter enviado uma ordem, de modo que um lote imediato cai
+        # dentro da janela de 10 s do limite do endereço e é sempre recusado.
+        await asyncio.sleep(config.ORDER_CANCEL_PACING)
         try:
             res = await loop.run_in_executor(
                 None, lambda L=lote: exchange.bulk_cancel(L))
