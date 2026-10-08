@@ -186,7 +186,26 @@ print(len(Info(c.TESTNET_API_URL, skip_ws=True).open_orders(o.master_address()))
 fi
 echo "   ultima varredura: $(grep ',sweep,' "$LNEW" | tail -1 | cut -d, -f8 | tr -d '\r')"
 
-# --- 9. Disco ---------------------------------------------------------------
+# --- 9. Preservação ---------------------------------------------------------
+# Copia no mesmo disco nao protege contra perder a instancia. Enquanto nao
+# houver destino externo, a verificacao lembra ha quantos dias existe dado
+# que so vive aqui — o esquecimento foi o que custou os dados do piloto.
+tt "PRESERVACAO"
+if grep -q '^Environment=BACKUP_\(PEER\|GIT_REMOTE\)' \
+     /etc/systemd/system/hyperliquid-backup.service 2>/dev/null; then
+  ok "destino externo de backup configurado"
+else
+  av "nenhum destino externo: os dados desta janela so existem neste disco"
+fi
+ult_bk=$(ls -t "$(pwd)/data/backups"/*.tar.gz 2>/dev/null | head -1)
+if [ -n "$ult_bk" ]; then
+  idade_bk=$(( (AGORA - $(stat -c %Y "$ult_bk")) / 3600 ))
+  echo "   ii  copia local mais recente: ha ${idade_bk}h ($(basename "$ult_bk"))"
+else
+  av "nenhuma copia local em data/backups"
+fi
+
+# --- 10. Disco --------------------------------------------------------------
 tt "DISCO"
 liv=$(df -BM --output=avail "$LOGS" | tail -1 | tr -dc '0-9')
 [ "${liv:-0}" -ge 2048 ] && ok "livre: ${liv} MB" || av "livre: ${liv} MB — risco de encher"
