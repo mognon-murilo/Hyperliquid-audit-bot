@@ -154,13 +154,24 @@ if [ -n "${H:-}" ]; then
   mg=$(awk -F, '{gsub(/\r/,"")} $4=="beat" && $5!=""{if($5+0>m) m=$5+0} END{printf "%.0f", m+0}' $H)
   [ "${mg:-0}" -le 60000 ] && ok "maior intervalo no feed da rede: $((mg/1000))s" \
                            || av "maior intervalo no feed da rede: $((mg/1000))s"
-  # ATENCAO a distincao. O campo gap_ms acima mede o intervalo entre mensagens
-  # DENTRO de uma conexao: e dado sobre a rede Hyperliquid. Quando o servico
-  # reinicia, a conexao e refeita e o contador recomeca — a parada nao aparece
-  # como gap_ms grande, aparece como ausencia de linhas. Para medir a
-  # indisponibilidade da COLETA e preciso comparar carimbos consecutivos.
+  # TRES grandezas distintas, que nao devem ser confundidas:
+  #   gap_ms acima      -> intervalo entre mensagens DENTRO de uma conexao;
+  #                        comportamento da rede Hyperliquid.
+  #   lacunas em $H     -> ausencia de linhas no heartbeat; ocorre tanto por
+  #                        reconexao do WebSocket quanto por parada do servico.
+  #   lacunas em $L     -> ausencia de amostras de latencia, que sao HTTP e
+  #                        independem do WebSocket; ESTA e a indisponibilidade
+  #                        real da coleta.
+  # Rotular as lacunas do heartbeat como "parada da coleta" atribuiria ao
+  # instrumento o que e comportamento do servico auditado.
   # Sem strftime, que e extensao do gawk e o Ubuntu usa mawk por padrao.
-  echo "   paradas da coleta acima de 30 s:"
+  lat=$(awk -F, '{gsub(/\r/,"")} $1+0>0 {print $1}' $L | sort -n \
+        | awk 'NR>1 && $1-p>30 {n++; t+=$1-p} {p=$1} END{printf "%d %.0f", n+0, t+0}')
+  nl=${lat% *}; tl=${lat#* }
+  [ "$nl" -eq 0 ] && ok "coleta sem interrupcao (fluxo de latencia)" \
+                  || av "coleta interrompida: ${nl} vez(es), ${tl} s"
+
+  echo "   lacunas no heartbeat acima de 30 s (reconexao do WebSocket ou parada):"
   awk -F, '{gsub(/\r/,"")} $1+0>0 {print $1}' $H | sort -n \
   | awk 'NR>1 && $1-p>30 {printf "%d %.0f\n", p, $1-p} {p=$1}' \
   | while read -r ts seg; do
@@ -170,7 +181,7 @@ if [ -n "${H:-}" ]; then
         | awk 'NR>1 && $1-p>30 {n++; t+=$1-p} {p=$1} END{printf "%d %.0f", n+0, t+0}')
   np=${res% *}; tp=${res#* }
   if [ "$np" -eq 0 ]; then echo "     nenhuma"
-  else echo "     total: ${np} parada(s), ${tp} s fora do ar"; fi
+  else echo "     total: ${np} lacuna(s), ${tp} s sem batimento"; fi
 fi
 
 # --- 8. Ordens em repouso ---------------------------------------------------
