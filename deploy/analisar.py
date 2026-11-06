@@ -10,13 +10,17 @@ Uso:
 """
 import argparse
 import glob
+import math
 import os
 from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 
-BASE = os.path.join(os.path.dirname(__file__), "..", "data", "logs")
+# O diretorio e sobreponivel porque, encerrada a coleta, os registros sao
+# congelados num diretorio datado e data/logs volta a nascer vazio.
+BASE = os.environ.get("LOGS_DIR") or os.path.join(
+    os.path.dirname(__file__), "..", "data", "logs")
 
 
 def epoch(data_iso: str) -> float:
@@ -50,6 +54,86 @@ def resumo(serie: pd.Series) -> dict:
         "min": float(np.min(v)),
         "max": float(np.max(v)),
     }
+
+
+def postos_medios(v: np.ndarray):
+    """Postos com media nos empates, mais a contagem de cada grupo de iguais.
+
+    A contagem volta junto porque a correcao de empates do teste precisa dela
+    e recalcula-la custaria uma segunda ordenacao.
+    """
+    ordem = np.argsort(v, kind="mergesort")
+    ordenado = v[ordem]
+    n = v.size
+    inicio = np.flatnonzero(np.r_[True, ordenado[1:] != ordenado[:-1]])
+    fim = np.r_[inicio[1:], n]
+    media = (inicio + fim - 1) / 2.0 + 1.0
+    r = np.empty(n, dtype=float)
+    r[ordem] = np.repeat(media, fim - inicio)
+    return r, (fim - inicio)
+
+
+def mann_whitney(a, b) -> dict:
+    """Teste de Mann-Whitney declarado na Subsecao 3.5.3.
+
+    Aproximacao normal com correcao de empates. Para as dezenas de milhares
+    de amostras desta coleta ela e indistinguivel do calculo exato, e evita
+    acrescentar dependencia ao ambiente das instancias, onde instalar pacote
+    novo significa mexer numa VM que esta coletando.
+
+    Devolve, alem de U e p, os dois tamanhos de efeito usuais: a probabilidade
+    de superioridade A --- chance de uma amostra de 'a' exceder uma de 'b' ---
+    e a correlacao bisserial de postos r = 2A - 1. Reportar efeito e
+    obrigatorio aqui: com n grande, p fica minusculo mesmo para diferencas
+    irrelevantes na pratica.
+    """
+    a = np.asarray(a, dtype=float); b = np.asarray(b, dtype=float)
+    a = a[np.isfinite(a)]; b = b[np.isfinite(b)]
+    n1, n2 = a.size, b.size
+    if n1 < 2 or n2 < 2:
+        return {}
+    todos = np.concatenate([a, b])
+    postos, cont = postos_medios(todos)
+    u1 = postos[:n1].sum() - n1 * (n1 + 1) / 2.0
+    n = n1 + n2
+    corr = float(((cont.astype(float) ** 3) - cont).sum())
+    var = n1 * n2 / 12.0 * ((n + 1) - corr / (n * (n - 1.0)))
+    if var <= 0:
+        return {}
+    # Correcao de continuidade, como no padrao do scipy: aproximar uma
+    # estatistica discreta por uma curva continua sem ela infla a
+    # significancia, efeito que so e desprezivel quando n e grande.
+    desvio = u1 - n1 * n2 / 2.0
+    z = (desvio - math.copysign(0.5, desvio)) / math.sqrt(var) if desvio else 0.0
+    p = math.erfc(abs(z) / math.sqrt(2.0))          # bilateral
+    sup = u1 / (n1 * n2)
+    return {"n1": n1, "n2": n2, "U": u1, "z": z, "p": p,
+            "A": sup, "r": 2 * sup - 1}
+
+
+def linha_teste(rotulo: str, t: dict) -> str:
+    if not t:
+        # Ocorre com menos de duas amostras de um dos lados ou com serie
+        # constante: nos dois casos a variancia e nula e o teste nao existe.
+        return f"    {rotulo:44s} nao aplicavel (n<2 ou serie constante)"
+    p = "<1e-12" if t["p"] < 1e-12 else f"{t['p']:.3g}"
+    sig = "sim" if t["p"] < 0.05 else "NAO"
+    return (f"    {rotulo:44s} n={t['n1']:>7,}/{t['n2']:<7,} "
+            f"z={t['z']:>9.2f}  p={p:>8s}  signif(5%)={sig:>3s}  "
+            f"A={t['A']:.3f}  r={t['r']:+.3f}").replace(",", ".")
+
+
+def pareado_por_minuto(d1: pd.DataFrame, d2: pd.DataFrame):
+    """Restringe as duas series aos minutos em que ambas produziram amostra.
+
+    Operacionaliza a exigencia da Subsecao 3.5.3 de comparar so janelas
+    pareadas: sem isso, um trecho em que apenas um dos lados coletou entraria
+    na comparacao como se fosse condicao simultanea.
+    """
+    m1 = (d1.ts // 60).astype("int64")
+    m2 = (d2.ts // 60).astype("int64")
+    comuns = np.intersect1d(m1.unique(), m2.unique())
+    return (d1[m1.isin(comuns)], d2[m2.isin(comuns)], comuns.size)
 
 
 def linha(rotulo: str, r: dict, un: str = "ms") -> str:
@@ -161,16 +245,23 @@ for nome, d in janelas.items():
 secao("4. DESVIO DE PRECO SOBRE EXECUCOES PROPRIAS")
 if not slp.empty:
     slp["pct"] = pd.to_numeric(slp["slippage_pct"], errors="coerce")
-    pc = slp[slp["channel"] == "private_controlled"]
+    pc = slp[slp["channel"] == "private_controlled"].copy()
+    # O campo bruto e assinado pela direcao do preco, nao pelo prejuizo:
+    # numa venda, executar ABAIXO da referencia custa dinheiro e aparece
+    # negativo. Sem converter, a pior execucao da coleta entra como MINIMO
+    # da distribuicao e a media quase se anula por cancelamento entre os
+    # dois lados.
+    pc["custo"] = np.where(pc["side"] == "B", pc["pct"], -pc["pct"])
     for nome, lim in [("PRIMEIRA JANELA", slp.ts < CORTE),
                       ("SEGUNDA JANELA", slp.ts >= CORTE)]:
         bloco = pc[lim.reindex(pc.index, fill_value=False)]
         if bloco.empty:
             continue
-        com = bloco["pct"].notna().sum()
+        com = bloco["custo"].notna().sum()
         print(f"\n  {nome}: {len(bloco)} tentativas | {com} com valor "
               f"({100*com/len(bloco):.1f}%)")
-        print(linha("  desvio", resumo(bloco["pct"]), "%"))
+        print(linha("  custo de execucao", resumo(bloco["custo"]), "%"))
+        print(linha("  desvio bruto (sem sinal)", resumo(bloco["pct"]), "%"))
 
 # --- 5. Continuidade -------------------------------------------------------- #
 secao("5. CONTINUIDADE")
@@ -187,6 +278,49 @@ for rot, d in [("coleta (fluxo de latencia)", lat), ("feed da rede (heartbeat)",
         total = t[-1] - t[0]
         print(f"    {nome:16s} {len(g):>3} lacuna(s) >30s, {g.sum():>6.0f} s, "
               f"continuidade {100*(1-g.sum()/total):.4f}%")
+
+# --- 6. Testes de hipótese -------------------------------------------------- #
+secao("6. TESTES DE MANN-WHITNEY (Subsecao 3.5.3)")
+print("""
+  Bilateral, nivel de 5%, com correcao de empates. A = probabilidade de
+  superioridade (0,5 = nenhuma diferenca); r = correlacao bisserial de postos.
+  Com n desta ordem, p minusculo e esperado ate para diferenca sem importancia
+  pratica --- quem responde "importa?" e o tamanho de efeito, nao o p.
+""")
+for nome, d in janelas.items():
+    if d.empty:
+        continue
+    print(f"\n  {nome}")
+    v = d[d["valida"]]
+    hl = v[(v["mode"] == "passive") & (v["source"] == "hyperliquid_testnet")]
+    bn = v[(v["mode"] == "passive") & (v["source"] == "binance")]
+
+    if not hl.empty and not bn.empty:
+        hlp, bnp, nmin = pareado_por_minuto(hl, bn)
+        print(f"    janelas pareadas: {nmin:,} minutos com amostra dos dois lados"
+              .replace(",", "."))
+        print(linha_teste("Hyperliquid vs. Binance (pareado)",
+                          mann_whitney(hlp["rtt"], bnp["rtt"])))
+    else:
+        print("    Hyperliquid vs. Binance: um dos lados sem amostras")
+
+    for x, y in [("offpeak", "us_market"), ("offpeak", "weekend"),
+                 ("us_market", "weekend")]:
+        print(linha_teste(f"{x} vs. {y} (leitura Hyperliquid)",
+                          mann_whitney(hl[hl["window"] == x]["rtt"],
+                                       hl[hl["window"] == y]["rtt"])))
+
+# Entre as duas janelas amostrais: a verificacao de robustez anunciada na
+# Subsecao 3.1 --- os valores da segunda janela se sustentam no outro periodo?
+# Aqui se compara, nao se funde: as series continuam separadas em todo o resto.
+p1, p2 = janelas["PRIMEIRA JANELA"], janelas["SEGUNDA JANELA"]
+if not p1.empty and not p2.empty:
+    print("\n  ENTRE AS DUAS JANELAS AMOSTRAIS")
+    for rot, src in [("leitura Hyperliquid", "hyperliquid_testnet"),
+                     ("leitura Binance", "binance")]:
+        a, b = (d[d["valida"] & (d["mode"] == "passive") &
+                  (d["source"] == src)]["rtt"] for d in (p1, p2))
+        print(linha_teste(f"1a vs. 2a janela ({rot})", mann_whitney(a, b)))
 
 print()
 print("=" * 78)
