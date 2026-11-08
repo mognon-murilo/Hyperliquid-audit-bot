@@ -357,6 +357,27 @@ else:
               f"{100*ac/env:>7.2f}% {r4:>9,} {env-ac-r4:>7,}   {cauda}"
               .replace(",", "."))
 
+    # Duracao de cada rajada e quantas admissoes ela obteve. A distincao
+    # importa: uma politica proporcional admitiria sempre a mesma fracao,
+    # ao passo que um balde de fichas admite um numero quase fixo por
+    # rajada, e a taxa cai apenas porque o denominador cresce. Rajadas mais
+    # longas, nesse caso, recebem mais admissoes, e a inclinacao da relacao
+    # e a propria taxa de recarga do balde.
+    e = est.sort_values(["nivel", "ts"])
+    d = e.groupby("nivel")["ts"].diff()
+    e = e.assign(varredura=(d.isna() | (d > 3600)).cumsum())
+    g = e.groupby(["nivel", "varredura"])
+    por = g.agg(dur=("ts", lambda x: x.max() - x.min()), ac=("ok", "sum"))
+    print()
+    print("  Rajada a rajada --- politica proporcional ou balde de fichas?")
+    print()
+    print(f"  {'nivel':>6} {'duracao mediana':>16} {'admissoes/rajada':>18} "
+          f"{'admissoes/s':>13}")
+    for n, b in por.groupby(level="nivel"):
+        t, a = b["dur"].median(), b["ac"].median()
+        print(f"  {n:>6} {t:>15.2f}s {a:>18.1f} "
+              f"{(a / t if t else float('nan')):>13.1f}")
+
     # O metodo preve duas execucoes diarias em horarios distintos justamente
     # para verificar se o limiar de admissao varia com a janela de mercado.
     tab = est.pivot_table(index="nivel", columns="window", values="ok",
