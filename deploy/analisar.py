@@ -139,9 +139,13 @@ def pareado_por_minuto(d1: pd.DataFrame, d2: pd.DataFrame):
 def linha(rotulo: str, r: dict, un: str = "ms") -> str:
     if not r:
         return f"    {rotulo:28s} sem amostras"
-    return (f"    {rotulo:28s} n={r['n']:>7,}  media={r['media']:>8.1f}  "
-            f"mediana={r['mediana']:>8.1f}  dp={r['dp']:>7.1f}  "
-            f"p95={r['p95']:>8.1f}  p99={r['p99']:>8.1f}  max={r['max']:>9.1f} {un}"
+    # Uma casa decimal serve para milissegundos e destroi o desvio de preco,
+    # cuja distribuicao inteira cabe entre -0,12% e +0,24%: impressa com uma
+    # casa, ela sai como uma coluna de zeros.
+    c = 4 if un == "%" else 1
+    return (f"    {rotulo:28s} n={r['n']:>7,}  media={r['media']:>8.{c}f}  "
+            f"mediana={r['mediana']:>8.{c}f}  dp={r['dp']:>7.{c}f}  "
+            f"p95={r['p95']:>8.{c}f}  p99={r['p99']:>8.{c}f}  max={r['max']:>9.{c}f} {un}"
             ).replace(",", ".")
 
 
@@ -265,7 +269,11 @@ if not slp.empty:
 
 # --- 5. Continuidade -------------------------------------------------------- #
 secao("5. CONTINUIDADE")
-for rot, d in [("coleta (fluxo de latencia)", lat), ("feed da rede (heartbeat)", hbt)]:
+# So o fluxo passivo: na instancia de prontidao o unico dado de latencia vem
+# do ensaio, que roda duas vezes ao dia por projeto, e medir "lacunas" nele
+# reportaria o intervalo entre execucoes como indisponibilidade.
+passivo = lat[lat["mode"] == "passive"]
+for rot, d in [("coleta (fluxo de latencia)", passivo), ("feed da rede (heartbeat)", hbt)]:
     if d.empty:
         continue
     print(f"\n  {rot}")
@@ -322,7 +330,46 @@ if not p1.empty and not p2.empty:
                   (d["source"] == src)]["rtt"] for d in (p1, p2))
         print(linha_teste(f"1a vs. 2a janela ({rot})", mann_whitney(a, b)))
 
+# --- 7. Curva de admissao --------------------------------------------------- #
+secao("7. CURVA DE ADMISSAO DO ENDPOINT PUBLICO")
+est = lat[lat["mode"].astype(str).str.startswith("stress_")].copy()
+adm = lat[lat["mode"].astype(str).str.startswith("admission_")]
+if est.empty:
+    print()
+    print("  Sem amostras de estresse nesta instancia. Por isolamento de")
+    print("  endereco o ensaio roda na de prontidao; execute este script la.")
+else:
+    est["nivel"] = est["mode"].str.split("_").str[1].astype(int)
+    cod = pd.to_numeric(est["http_status"], errors="coerce")
+    est["ok"] = cod == 200
+    est["h429"] = cod == 429
+    nsweep = (adm["mode"].str.split("_").str[1].astype(int).value_counts()
+              if not adm.empty else pd.Series(dtype="int64"))
+    print()
+    print(f"  {'nivel':>6} {'varred.':>8} {'enviadas':>9} {'aceitas':>8} "
+          f"{'taxa':>8} {'HTTP 429':>9} {'outros':>7}   RTT das aceitas")
+    for n, g in est.groupby("nivel"):
+        env = len(g); ac = int(g["ok"].sum()); r4 = int(g["h429"].sum())
+        r = resumo(g.loc[g["ok"], "rtt"])
+        cauda = (f"mediana={r['mediana']:7.1f}  p95={r['p95']:7.1f}  "
+                 f"max={r['max']:8.1f} ms" if r else "sem aceitas")
+        print(f"  {n:>6} {int(nsweep.get(n, 0)):>8} {env:>9,} {ac:>8,} "
+              f"{100*ac/env:>7.2f}% {r4:>9,} {env-ac-r4:>7,}   {cauda}"
+              .replace(",", "."))
+
+    # O metodo preve duas execucoes diarias em horarios distintos justamente
+    # para verificar se o limiar de admissao varia com a janela de mercado.
+    tab = est.pivot_table(index="nivel", columns="window", values="ok",
+                          aggfunc="mean") * 100.0
+    cols = list(tab.columns)
+    print()
+    print("  Taxa de aceitacao por janela de mercado")
+    print()
+    print(f"  {'nivel':>6}  " + "  ".join(f"{c:>12}" for c in cols))
+    for n, row in tab.iterrows():
+        print(f"  {n:>6}  " + "  ".join(
+            f"{row[c]:>11.2f}%" if pd.notna(row[c]) else f"{'--':>12}"
+            for c in cols))
+
 print()
-print("=" * 78)
-print(" A curva de admissao vive na instancia de prontidao; rodar este script la.")
 print("=" * 78)
