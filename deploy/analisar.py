@@ -363,13 +363,19 @@ else:
     # rajada, e a taxa cai apenas porque o denominador cresce. Rajadas mais
     # longas, nesse caso, recebem mais admissoes, e a inclinacao da relacao
     # e a propria taxa de recarga do balde.
+    # A duracao da rajada NAO sai do carimbo de horario: ele e gravado depois
+    # do gather, quando o laco percorre resultados ja prontos, e mede a
+    # escrita no arquivo. Como todas as requisicoes partem juntas, o maior
+    # RTT aceito marca o instante da ultima admissao, e e esse o relogio.
     e = est.sort_values(["nivel", "ts"])
     d = e.groupby("nivel")["ts"].diff()
     e = e.assign(varredura=(d.isna() | (d > 3600)).cumsum())
-    g = e.groupby(["nivel", "varredura"])
-    por = g.agg(dur=("ts", lambda x: x.max() - x.min()), ac=("ok", "sum"))
+    g = e[e["ok"]].groupby(["nivel", "varredura"])
+    por = g.agg(dur=("rtt", "max"), ac=("ok", "sum"))
+    por["dur"] = por["dur"] / 1000.0
     print()
     print("  Rajada a rajada --- politica proporcional ou balde de fichas?")
+    print("  (duracao = maior RTT aceito da rajada = instante da ultima admissao)")
     print()
     print(f"  {'nivel':>6} {'duracao mediana':>16} {'admissoes/rajada':>18} "
           f"{'admissoes/s':>13}")
