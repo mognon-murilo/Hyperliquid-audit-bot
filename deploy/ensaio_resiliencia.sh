@@ -126,11 +126,16 @@ camada3e4() {
     log "esperado na reserva: 10 falhas consecutivas a cada 30 s -> promocao em ~5 min"
     log "esperado no switch externo: alerta apos o periodo de carencia configurado"
     echo
-    log "ANTES de continuar, deixe rodando na reserva, em outro terminal:"
-    log "    bash deploy/ensaio_resiliencia.sh observar"
-    echo
-    read -r -p "A reserva ja esta observando? [s/N] " r
-    [ "${r,,}" = "s" ] || { log "cancelado"; exit 0; }
+    # A observacao ao vivo e dispensavel: o failover_*.csv da reserva carimba
+    # cada decisao, e e dele que sai a linha do tempo. A confirmacao so existe
+    # para o uso interativo; atraves de ssh --command nao ha quem responda.
+    if [ "${SEM_CONFIRMAR:-0}" != "1" ]; then
+        log "Para acompanhar ao vivo, rode na reserva, em outro terminal:"
+        log "    bash deploy/ensaio_resiliencia.sh observar"
+        echo
+        read -r -p "Prosseguir e derrubar a primaria? [s/N] " r
+        [ "${r,,}" = "s" ] || { log "cancelado"; exit 0; }
+    fi
 
     local t0
     t0=$(agora)
