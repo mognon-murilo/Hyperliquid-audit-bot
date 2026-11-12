@@ -365,6 +365,28 @@ if not p1.empty and not p2.empty:
                   (d["source"] == src)]["rtt"] for d in (p1, p2))
         print(linha_teste(f"1a vs. 2a janela ({rot})", mann_whitney(a, b)))
 
+# --- 6b. Percentis para o grafico ------------------------------------------- #
+# A distribuicao acumulada e o unico formato que mostra de uma vez a mediana
+# menor, o corpo mais largo e a cauda mais leve. Meio milhao de pontos nao
+# cabe num grafico vetorial, entao exporta-se a curva por percentis, que a
+# reproduz fielmente com algumas dezenas de pares.
+secao("6b. PERCENTIS DA LATENCIA DE LEITURA (coordenadas para pgfplots)")
+PCT = [0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80,
+       90, 95, 97, 98, 99, 99.5, 99.9]
+for nome, d in janelas.items():
+    if d.empty:
+        continue
+    v = d[d["valida"] & (d["mode"] == "passive")]
+    for rot, src in [("hyperliquid", "hyperliquid_testnet"), ("binance", "binance")]:
+        serie = v[v["source"] == src]["rtt"].dropna()
+        if serie.empty:
+            continue
+        print()
+        print(f"  {nome} / {rot}  (n={len(serie):,})".replace(",", "."))
+        pares = [f"({np.percentile(serie, p):.1f},{p})" for p in PCT]
+        for i in range(0, len(pares), 5):
+            print("    " + " ".join(pares[i:i + 5]))
+
 # --- 7. Curva de admissao --------------------------------------------------- #
 secao("7. CURVA DE ADMISSAO DO ENDPOINT PUBLICO")
 est = lat[lat["mode"].astype(str).str.startswith("stress_")].copy()
