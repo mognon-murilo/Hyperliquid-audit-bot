@@ -287,6 +287,41 @@ for rot, d in [("coleta (fluxo de latencia)", passivo), ("feed da rede (heartbea
         print(f"    {nome:16s} {len(g):>3} lacuna(s) >30s, {g.sum():>6.0f} s, "
               f"continuidade {100*(1-g.sum()/total):.4f}%")
 
+# A contagem de lacunas diz quantas vezes o canal caiu; o campo de detalhe diz
+# por que. E essa diferenca que separa degradacao da rede auditada de
+# interferencia do proprio coletor, que emite do mesmo endereco de origem.
+if not hbt.empty and "event" in hbt.columns:
+    print()
+    print("  eventos do feed por janela")
+    for nome, lim in [("PRIMEIRA JANELA", hbt.ts < CORTE),
+                      ("SEGUNDA JANELA", hbt.ts >= CORTE)]:
+        d = hbt[lim]
+        if d.empty:
+            continue
+        c = d["event"].value_counts()
+        print(f"    {nome:16s} " + "  ".join(
+            f"{k}={v:,}".replace(",", ".") for k, v in c.items()))
+
+    des = hbt[hbt["event"] == "disconnect"].copy()
+    print()
+    print("  motivos de desconexao (ate o primeiro ponto-e-virgula do detalhe)")
+    if des.empty:
+        print("    nenhuma desconexao registrada")
+    else:
+        des["motivo"] = (des["detail"].astype(str)
+                         .str.split(";").str[0].str.slice(0, 62))
+        des["j"] = np.where(des.ts < CORTE, "p", "s")
+        tab = des.pivot_table(index="motivo", columns="j", values="ts",
+                              aggfunc="count", fill_value=0)
+        for c in ("p", "s"):
+            if c not in tab.columns:
+                tab[c] = 0
+        tab = tab.sort_values("s", ascending=False)
+        print(f"    {'1a jan':>7} {'2a jan':>7}   motivo")
+        for motivo, row in tab.iterrows():
+            print(f"    {int(row['p']):>7} {int(row['s']):>7}   {motivo}")
+        print(f"    {int(tab['p'].sum()):>7} {int(tab['s'].sum()):>7}   TOTAL")
+
 # --- 6. Testes de hipótese -------------------------------------------------- #
 secao("6. TESTES DE MANN-WHITNEY (Subsecao 3.5.3)")
 print("""
