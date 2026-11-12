@@ -170,7 +170,9 @@ observar() {
 restaurar() {
     cabecalho "restauracao"
     sudo systemctl start hyperliquid-bot hyperliquid-watchdog 2>/dev/null
-    sleep 3
+    # O servidor de liveness leva mais que tres segundos para ligar na 8787;
+    # consultar antes disso devolve "inacessivel" e sugere falha onde nao ha.
+    sleep 25
     for u in hyperliquid-bot hyperliquid-watchdog; do
         log "$(printf '%-24s %s' "$u" "$(systemctl is-active $u)")"
     done
@@ -181,10 +183,16 @@ despromover() {
     cabecalho "despromocao da reserva (volta manual, por projeto)"
     log "A reserva NAO retorna sozinha ao modo de prontidao: a volta e manual"
     log "e deliberada, para que a troca de ponto de observacao fique registrada."
+    # Promovida, a reserva coleta DENTRO da unidade hyperliquid-standby:
+    # standby.py retorna de vigiar() e chama run_collect no mesmo processo.
+    # Por isso `start` numa unidade ja ativa nao despromove nada — e preciso
+    # reiniciar, para que o processo volte a nascer em modo de vigilancia.
     sudo systemctl stop hyperliquid-bot 2>/dev/null
-    sudo systemctl start hyperliquid-standby
-    sleep 3
+    sudo systemctl restart hyperliquid-standby
+    sleep 12
     log "bot=$(systemctl is-active hyperliquid-bot) standby=$(systemctl is-active hyperliquid-standby)"
+    log "modo atual, pelo journal:"
+    sudo journalctl -u hyperliquid-standby -n 4 --no-pager | tail -3
 }
 
 case "${1:-}" in
